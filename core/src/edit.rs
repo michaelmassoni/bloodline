@@ -36,6 +36,12 @@ pub enum EditError {
     AlreadyPartners,
     #[error("the file is read-only")]
     ReadOnly,
+    #[error("that would make someone their own ancestor")]
+    OwnAncestor,
+    #[error("there is no sibling on that side to swap with")]
+    NoSiblingThere,
+    #[error("their birth dates already decide the order")]
+    OrderSetByDates,
 }
 
 /// Where new ids come from: random UUIDv7s normally, sequential ones in tests.
@@ -635,6 +641,22 @@ impl Editor {
         for p in &parents {
             self.require(*p)?;
         }
+        // A parent can't be one of the child's descendants.
+        let mut stack = vec![child];
+        let mut seen = std::collections::BTreeSet::new();
+        while let Some(x) = stack.pop() {
+            if !seen.insert(x) {
+                continue;
+            }
+            for (_, s) in self.tree().child_sets_of(x) {
+                if let Some(c) = s.child {
+                    if parents.contains(&c) {
+                        return Err(EditError::OwnAncestor);
+                    }
+                    stack.push(c);
+                }
+            }
+        }
         let existing = self
             .tree()
             .parent_sets_of(child)
@@ -756,6 +778,130 @@ impl Editor {
     pub fn update_settings(&mut self, settings: Settings) -> Result<(), EditError> {
         self.run("Change settings", |t| {
             t.settings(settings);
+            Ok(())
+        })
+    }
+
+    /// Renames a custom field.
+    pub fn rename_field(&mut self, id: Id, label: String) -> Result<(), EditError> {
+        let mut f = self
+            .tree()
+            .fields
+            .get(&id)
+            .filter(|f| !f.meta.deleted)
+            .cloned()
+            .ok_or(EditError::NoSuchRecord)?;
+        f.label = label;
+        self.run("Rename field", |t| {
+            t.put(id, f);
+            Ok(())
+        })
+    }
+
+    /// Moves a person one place earlier (or later) among their siblings, for families whose
+    /// birth dates aren't known. Siblings with birth dates are ordered by them instead.
+    pub fn move_in_birth_order(&mut self, person: Id, earlier: bool) -> Result<(), EditError> {
+        self.require(person)?;
+        let order = self.tree().siblings_in_order(person);
+        let at = order
+            .iter()
+            .position(|p| *p == person)
+            .ok_or(EditError::NoSuchPerson)?;
+        let other = if earlier {
+            at.checked_sub(1)
+        } else {
+            Some(at + 1)
+        }
+        .and_then(|i| order.get(i).copied())
+        .ok_or(EditError::NoSiblingThere)?;
+        let dated = |id: Id| {
+            self.tree()
+                .person(id)
+                .and_then(|p| p.birth.date)
+                .and_then(|d| d.sort_key())
+                .is_some()
+        };
+        if dated(person) || dated(other) {
+            return Err(EditError::OrderSetByDates);
+        }
+        // Number the undated siblings in their current order, then swap the two.
+        let undated: Vec<Id> = order.into_iter().filter(|id| !dated(*id)).collect();
+        self.run("Change birth order", |t| {
+            for (i, id) in undated.iter().enumerate() {
+                let n = if *id == person {
+                    undated.iter().position(|x| *x == other).unwrap_or(i)
+                } else if *id == other {
+                    undated.iter().position(|x| *x == person).unwrap_or(i)
+                } else {
+                    i
+                };
+                let mut p = t.tree.people[id].clone();
+                p.birth_order = Some(n as f64 + 1.0);
+                t.put(*id, p);
+            }
+            Ok(())
+        })
+    }
+
+    /// Attaches a file (a certificate, letter, scan …) to a person. Returns the media id.
+    pub fn attach_file(
+        &mut self,
+        person: Id,
+        name: String,
+        mime: String,
+        bytes: Vec<u8>,
+    ) -> Result<Id, EditError> {
+        self.require(person)?;
+        let id = self.ids.new_id();
+        let ext = name
+            .rsplit_once('.')
+            .map(|(_, e)| e.to_lowercase())
+            .filter(|e| e.len() <= 5 && e.chars().all(|c| c.is_ascii_alphanumeric()))
+            .unwrap_or_else(|| "bin".into());
+        let file = format!("media/{id}.{ext}");
+        let sha256 = crate::file::sha256_hex(&bytes);
+        self.document.media.insert(file.clone(), bytes);
+        self.run("Attach file", |t| {
+            t.put(
+                id,
+                Media {
+                    file,
+                    mime,
+                    name,
+                    people: vec![person],
+                    sha256,
+                    ..Media::default()
+                },
+            );
+            Ok(id)
+        })
+    }
+
+    /// Detaches a file from a person; a file attached to nobody else is removed.
+    pub fn detach_file(&mut self, media: Id, person: Id) -> Result<(), EditError> {
+        let mut m = self
+            .tree()
+            .media
+            .get(&media)
+            .filter(|m| !m.meta.deleted)
+            .cloned()
+            .ok_or(EditError::NoSuchRecord)?;
+        self.run("Remove file", |t| {
+            m.people.retain(|p| *p != person);
+            if m.people.is_empty() {
+                t.delete::<Media>(media);
+            } else {
+                t.put(media, m);
+            }
+            if t.tree
+                .people
+                .get(&person)
+                .is_some_and(|p| p.photo == Some(media))
+            {
+                let mut p = t.tree.people[&person].clone();
+                p.photo = None;
+                t.put(person, p);
+            }
             Ok(())
         })
     }
@@ -1063,5 +1209,107 @@ mod merge_tests {
         );
         assert_eq!(a.undo(), Some("Merge changes"));
         assert_eq!(a.tree(), &start);
+    }
+}
+
+#[cfg(test)]
+mod gap_tests {
+    use super::*;
+
+    fn editor() -> (Editor, Id) {
+        Editor::new_tree(
+            "T",
+            IdSource::Sequential(0),
+            Clock::Stepping(Timestamp::from_millis(0)),
+        )
+    }
+
+    #[test]
+    fn birth_order_moves_between_undated_siblings() {
+        let (mut e, me) = editor();
+        e.add_relative(me, Relative::Parent, None).unwrap();
+        let b = e.add_relative(me, Relative::Sibling, None).unwrap();
+        let c = e.add_relative(me, Relative::Sibling, None).unwrap();
+        let start = e.tree().siblings_in_order(me);
+        assert_eq!(start.len(), 3);
+        let last = *start.last().unwrap();
+        e.move_in_birth_order(last, true).unwrap();
+        let after = e.tree().siblings_in_order(me);
+        assert_eq!(after[1], last, "moved one place earlier");
+        assert_eq!(
+            e.move_in_birth_order(after[0], true),
+            Err(EditError::NoSiblingThere)
+        );
+        // A dated sibling's place comes from the date.
+        let mut p = e.tree().people[&b].clone();
+        p.birth.date = Some("1990".parse().unwrap());
+        e.update_person(b, p).unwrap();
+        assert_eq!(e.tree().siblings_in_order(me)[0], b);
+        assert_eq!(
+            e.move_in_birth_order(b, false),
+            Err(EditError::OrderSetByDates)
+        );
+        let _ = c;
+    }
+
+    #[test]
+    fn attach_and_detach_files() {
+        let (mut e, me) = editor();
+        let f = e
+            .attach_file(
+                me,
+                "Birth certificate.pdf".into(),
+                "application/pdf".into(),
+                b"%PDF".to_vec(),
+            )
+            .unwrap();
+        let m = &e.tree().media[&f];
+        assert_eq!(
+            (m.file.ends_with(".pdf"), m.people.as_slice()),
+            (true, &[me][..])
+        );
+        let bytes = crate::file::to_bytes(e.document()).unwrap();
+        let opened = crate::file::from_bytes(&bytes).unwrap();
+        assert!(opened.issues.is_empty(), "{:?}", opened.issues);
+        assert_eq!(opened.document.media[&m.file.clone()], b"%PDF");
+        e.detach_file(f, me).unwrap();
+        assert!(e.tree().media[&f].meta.deleted);
+        e.undo();
+        assert!(!e.tree().media[&f].meta.deleted);
+    }
+
+    #[test]
+    fn rename_field() {
+        let (mut e, _) = editor();
+        let f = e.add_field("Nationalty".into()).unwrap();
+        e.rename_field(f, "Nationality".into()).unwrap();
+        assert_eq!(e.tree().fields[&f].label, "Nationality");
+    }
+}
+
+#[cfg(test)]
+mod ancestor_tests {
+    use super::*;
+
+    #[test]
+    fn a_descendant_cannot_become_a_parent() {
+        let (mut e, me) = Editor::new_tree(
+            "T",
+            IdSource::Sequential(0),
+            Clock::Stepping(Timestamp::from_millis(0)),
+        );
+        let kid = e
+            .add_relative(me, Relative::Child { with: None }, None)
+            .unwrap();
+        let grandkid = e
+            .add_relative(kid, Relative::Child { with: None }, None)
+            .unwrap();
+        assert_eq!(
+            e.set_parents(me, 1, vec![grandkid], ParentKind::Biological, String::new()),
+            Err(EditError::OwnAncestor)
+        );
+        let other = e.add_person(None).unwrap();
+        e.set_parents(me, 1, vec![other], ParentKind::Biological, String::new())
+            .unwrap();
     }
 }

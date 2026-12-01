@@ -452,6 +452,36 @@ impl Sidebar {
             grid.append(&b);
             add_buttons.push((b, needs_slot, needs_parent));
         }
+        // People already in the tree (a second marriage between cousins, a parent added twice).
+        for (label, tip, needs_slot) in [
+            (
+                "Existing partner…",
+                "Make someone already in the tree a partner",
+                false,
+            ),
+            (
+                "Existing parent…",
+                "Make someone already in the tree a parent",
+                true,
+            ),
+        ] {
+            let b = gtk::Button::builder()
+                .child(&gtk::Label::new(Some(label)))
+                .tooltip_text(tip)
+                .build();
+            let (w, p) = (Rc::downgrade(ui), person.clone());
+            b.connect_clicked(move |_| {
+                if let (Some(ui), Some(id)) = (w.upgrade(), p.get()) {
+                    if needs_slot {
+                        choose_existing_parent(&ui, id);
+                    } else {
+                        choose_existing_partner(&ui, id);
+                    }
+                }
+            });
+            grid.append(&b);
+            add_buttons.push((b, needs_slot, false));
+        }
         let add_label = gtk::Label::builder().label("Add").xalign(0.0).build();
         add_label.add_css_class("heading");
         root.append(&add_label);
@@ -809,6 +839,7 @@ impl Sidebar {
         self.partners(ui, tree, id);
         self.parents(ui, tree, id);
         self.custom_fields(ui, tree, id, person);
+        self.files(ui, tree, id);
     }
 
     fn partners(&self, ui: &Rc<Ui>, tree: &Tree, id: Id) {
@@ -952,6 +983,9 @@ impl Sidebar {
                 .position(|(_, k)| *k == kind)
                 .unwrap_or(0);
             let labels: Vec<&str> = PARENT_KINDS.iter().map(|(n, _)| *n).collect();
+            if s.rank == 1 {
+                birth_order_row(ui, tree, id, &g);
+            }
             let row = combo("Type", &labels, selected);
             let (rank, parents, description) =
                 (s.rank, s.parents.clone(), s.kind_description.clone());
@@ -980,6 +1014,18 @@ impl Sidebar {
             return;
         }
         let g = group("Other Details");
+        let edit = gtk::Button::builder()
+            .label("Edit Fields…")
+            .valign(gtk::Align::Center)
+            .build();
+        edit.add_css_class("flat");
+        let w = Rc::downgrade(ui);
+        edit.connect_clicked(move |_| {
+            if let Some(ui) = w.upgrade() {
+                crate::dialogs::manage_fields(&ui);
+            }
+        });
+        g.set_header_suffix(Some(&edit));
         for (field_id, field) in fields {
             let value = person.custom.get(field_id).cloned().unwrap_or_default();
             let fid = *field_id;
@@ -997,4 +1043,164 @@ impl Sidebar {
         }
         self.dynamic.append(&g);
     }
+}
+
+impl Sidebar {
+    /// Files attached to the person (certificates, letters, scans), with open and remove.
+    fn files(&self, ui: &Rc<Ui>, tree: &Tree, id: Id) {
+        let photo = tree.person(id).and_then(|p| p.photo);
+        let mut files: Vec<(Id, String, String, usize)> = tree
+            .media
+            .iter()
+            .filter(|(mid, m)| !m.meta.deleted && m.people.contains(&id) && Some(**mid) != photo)
+            .map(|(mid, m)| {
+                let size = ui
+                    .with_document(|d| d.media.get(&m.file).map_or(0, Vec::len))
+                    .unwrap_or(0);
+                (*mid, m.name.clone(), m.mime.clone(), size)
+            })
+            .collect();
+        files.sort_by(|a, b| a.1.cmp(&b.1));
+        let g = group("Files");
+        let attach = gtk::Button::builder()
+            .label("Attach…")
+            .valign(gtk::Align::Center)
+            .tooltip_text("Attach a document, scan or picture")
+            .build();
+        attach.add_css_class("flat");
+        let w = Rc::downgrade(ui);
+        attach.connect_clicked(move |_| {
+            if let Some(ui) = w.upgrade() {
+                ui.attach_file(id);
+            }
+        });
+        g.set_header_suffix(Some(&attach));
+        if files.is_empty() {
+            g.set_description(Some("Certificates, letters and other documents"));
+        }
+        for (mid, name, mime, size) in files {
+            let kind = gtk::gio::content_type_get_description(&mime);
+            let row = adw::ActionRow::builder()
+                .title(name.as_str())
+                .subtitle(format!("{kind} · {}", glib::format_size(size as u64)))
+                .use_markup(false)
+                .activatable(true)
+                .build();
+            let w = Rc::downgrade(ui);
+            row.connect_activated(move |_| {
+                if let Some(ui) = w.upgrade() {
+                    ui.open_file(mid);
+                }
+            });
+            let remove = gtk::Button::builder()
+                .icon_name("user-trash-symbolic")
+                .tooltip_text(format!("Remove {name}"))
+                .valign(gtk::Align::Center)
+                .build();
+            remove.add_css_class("flat");
+            let w = Rc::downgrade(ui);
+            remove.connect_clicked(move |_| {
+                if let Some(ui) = w.upgrade() {
+                    ui.edit(true, |e| e.detach_file(mid, id));
+                }
+            });
+            row.add_suffix(&remove);
+            g.add(&row);
+        }
+        self.dynamic.append(&g);
+    }
+}
+
+/// "Birth order: 2nd of 4", with buttons to move earlier or later among undated siblings.
+fn birth_order_row(ui: &Rc<Ui>, tree: &Tree, id: Id, g: &adw::PreferencesGroup) {
+    let order = tree.siblings_in_order(id);
+    if order.len() < 2 {
+        return;
+    }
+    let at = order.iter().position(|p| *p == id).unwrap_or(0);
+    let dated = |p: Id| {
+        tree.person(p)
+            .and_then(|p| p.birth.date)
+            .and_then(|d| d.sort_key())
+            .is_some()
+    };
+    let ordinal = match at + 1 {
+        n @ (11..=13) => format!("{n}th"),
+        n if n % 10 == 1 => format!("{n}st"),
+        n if n % 10 == 2 => format!("{n}nd"),
+        n if n % 10 == 3 => format!("{n}rd"),
+        n => format!("{n}th"),
+    };
+    let row = adw::ActionRow::builder()
+        .title("Birth order")
+        .subtitle(format!("{ordinal} of {}", order.len()))
+        .build();
+    for (icon, tip, earlier, neighbour) in [
+        ("go-up-symbolic", "Born earlier", true, at.checked_sub(1)),
+        (
+            "go-down-symbolic",
+            "Born later",
+            false,
+            Some(at + 1).filter(|i| *i < order.len()),
+        ),
+    ] {
+        let movable = neighbour.is_some_and(|n| !dated(order[n])) && !dated(id);
+        let b = gtk::Button::builder()
+            .icon_name(icon)
+            .tooltip_text(if movable {
+                tip
+            } else {
+                "Birth dates decide the order"
+            })
+            .valign(gtk::Align::Center)
+            .sensitive(movable)
+            .build();
+        b.add_css_class("flat");
+        let w = Rc::downgrade(ui);
+        b.connect_clicked(move |_| {
+            if let Some(ui) = w.upgrade() {
+                ui.edit(true, |e| e.move_in_birth_order(id, earlier));
+            }
+        });
+        row.add_suffix(&b);
+    }
+    g.add(&row);
+}
+
+fn choose_existing_partner(ui: &Rc<Ui>, id: Id) {
+    let exclude: Vec<Id> = ui
+        .with_tree(|t| {
+            std::iter::once(id)
+                .chain(
+                    t.partnerships_of(id)
+                        .into_iter()
+                        .filter_map(|(_, p)| p.other(id)),
+                )
+                .collect()
+        })
+        .unwrap_or_default();
+    crate::dialogs::pick_person(ui, "Choose a Partner", exclude, move |ui, other| {
+        ui.edit(true, |e| e.link_partners(id, other, true));
+    });
+}
+
+fn choose_existing_parent(ui: &Rc<Ui>, id: Id) {
+    let primary = ui
+        .with_tree(|t| {
+            t.parent_sets_of(id)
+                .into_iter()
+                .find(|(_, s)| s.rank == 1)
+                .map(|(_, s)| (s.parents.clone(), s.kind(), s.kind_description.clone()))
+        })
+        .flatten();
+    let mut exclude = vec![id];
+    exclude.extend(primary.iter().flat_map(|(p, _, _)| p.clone()));
+    crate::dialogs::pick_person(ui, "Choose a Parent", exclude, move |ui, parent| {
+        let (mut parents, kind, description) =
+            primary
+                .clone()
+                .unwrap_or((Vec::new(), ParentKind::Biological, String::new()));
+        parents.push(parent);
+        ui.edit(true, |e| e.set_parents(id, 1, parents, kind, description));
+    });
 }

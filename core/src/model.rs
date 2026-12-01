@@ -596,6 +596,40 @@ impl Tree {
             .find(|id| self.person(*id).is_some())
     }
 
+    /// How siblings are ordered: birth date, then `birth_order`, then id. People without a
+    /// birth date come after those with one.
+    pub fn birth_key(&self, id: Id) -> (i64, i64, Id) {
+        let p = self.person(id);
+        let date = p
+            .and_then(|p| p.birth.date)
+            .and_then(|d| d.sort_key())
+            .unwrap_or(i64::MAX);
+        let order = p
+            .and_then(|p| p.birth_order)
+            .map_or(i64::MAX, |o| (o * 1000.0) as i64);
+        (date, order, id)
+    }
+
+    /// A person and their full siblings (same primary parents), in birth order.
+    pub fn siblings_in_order(&self, person: Id) -> Vec<Id> {
+        let Some((_, primary)) = self.parent_sets_of(person).into_iter().next() else {
+            return vec![person];
+        };
+        let mut out: Vec<Id> = self
+            .child_sets_of(primary.parents[0])
+            .into_iter()
+            .filter_map(|(_, s)| s.child)
+            .filter(|c| {
+                self.parent_sets_of(*c)
+                    .first()
+                    .is_some_and(|(_, s)| s.parents == primary.parents)
+            })
+            .collect();
+        out.sort_by_key(|c| self.birth_key(*c));
+        out.dedup();
+        out
+    }
+
     /// Live parent sets of a child, by rank.
     pub fn parent_sets_of(&self, child: Id) -> Vec<(Id, &ParentSet)> {
         let mut sets: Vec<_> = self

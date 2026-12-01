@@ -2,6 +2,7 @@
 
 mod calendar;
 mod canvas;
+mod dialogs;
 mod render;
 mod sidebar;
 mod window;
