@@ -17,3 +17,18 @@ jobs:
       - run: nix develop -c cargo fmt --all --check
       - run: nix develop -c cargo clippy --workspace --all-targets -- -D warnings
       - run: nix develop -c cargo test --workspace
+
+  # Build the package and launch it on a virtual display: catches crashes at startup that
+  # unit tests can't (2026-12-01: the app panicked before GTK was initialised).
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+      - run: nix build .#desktop -L
+      - name: Launch the app and screenshot it
+        run: |
+          export HOME=$(mktemp -d) GSK_RENDERER=cairo GDK_BACKEND=x11
+          nix shell nixpkgs#xvfb-run -c xvfb-run -a env BLOODLINE_SCREENSHOT=$PWD/smoke.png \
+            timeout 60 ./result/bin/bloodline-desktop
+          test -s smoke.png
