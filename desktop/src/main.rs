@@ -1,5 +1,6 @@
 //! Bloodline for the Linux desktop.
 
+mod calendar;
 mod canvas;
 mod render;
 mod sidebar;

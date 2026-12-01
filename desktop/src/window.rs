@@ -63,6 +63,9 @@ struct AppState {
 
 pub struct Ui {
     pub window: adw::ApplicationWindow,
+    /// The sidebar's pages: "person" and "calendar".
+    sidebar_stack: adw::ViewStack,
+    calendar: Rc<crate::calendar::CalendarPage>,
     /// Offers to merge conflict copies a sync service left beside the file.
     banner: adw::Banner,
     /// Set while the conflict review dialog is open, so file changes wait for it.
@@ -148,6 +151,7 @@ impl Ui {
         menu.append_section(None, &save_section);
         let view_section = gio::Menu::new();
         view_section.append(Some("Show Sidebar"), Some("win.toggle-sidebar"));
+        view_section.append(Some("Calendar"), Some("win.show-calendar"));
         view_section.append(Some("About Bloodline"), Some("app.about"));
         menu.append_section(None, &view_section);
         let menu_button = gtk::MenuButton::builder()
@@ -247,8 +251,33 @@ impl Ui {
             .hscrollbar_policy(gtk::PolicyType::Never)
             .child(&sidebar_slot)
             .build();
+        // The sidebar has two pages: the selected person, and the calendar.
+        let calendar = crate::calendar::CalendarPage::new();
+        let sidebar_stack = adw::ViewStack::new();
+        sidebar_stack.add_titled_with_icon(
+            &sidebar_scroll,
+            Some("person"),
+            "Person",
+            "avatar-default-symbolic",
+        );
+        sidebar_stack.add_titled_with_icon(
+            &calendar.root,
+            Some("calendar"),
+            "Calendar",
+            "x-office-calendar-symbolic",
+        );
+        sidebar_stack.set_vexpand(true);
+        let switcher = adw::InlineViewSwitcher::builder()
+            .stack(&sidebar_stack)
+            .margin_top(6)
+            .margin_start(12)
+            .margin_end(12)
+            .build();
+        let sidebar_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        sidebar_box.append(&switcher);
+        sidebar_box.append(&sidebar_stack);
         let split = adw::OverlaySplitView::builder()
-            .sidebar(&sidebar_scroll)
+            .sidebar(&sidebar_box)
             .content(&overlay)
             .min_sidebar_width(300.0)
             .max_sidebar_width(400.0)
@@ -332,6 +361,8 @@ impl Ui {
             building: Cell::new(false),
             sidebar: RefCell::new(None),
             close_confirmed: Cell::new(false),
+            sidebar_stack,
+            calendar,
             banner,
             reviewing: Cell::new(false),
             disk_check: RefCell::new(None),
@@ -415,6 +446,7 @@ impl Ui {
             ("win.home", &["<Alt>Home"]),
             ("win.find", &["<Control>f"]),
             ("win.toggle-sidebar", &["F9"]),
+            ("win.show-calendar", &["<Control>k"]),
         ] {
             app.set_accels_for_action(name, accels);
         }
@@ -469,6 +501,34 @@ impl Ui {
                 ui.refresh(None, false);
             }
         });
+
+        let ui = Rc::downgrade(self);
+        self.sidebar_stack
+            .connect_visible_child_name_notify(move |_| {
+                if let Some(ui) = ui.upgrade() {
+                    ui.refresh_calendar();
+                }
+            });
+        let ui = Rc::downgrade(self);
+        self.calendar
+            .include_deceased
+            .connect_active_notify(move |_| {
+                if let Some(ui) = ui.upgrade() {
+                    ui.refresh_calendar();
+                }
+            });
+        action(
+            "show-calendar",
+            Box::new(|ui| {
+                let page = if ui.sidebar_stack.visible_child_name().as_deref() == Some("calendar") {
+                    "person"
+                } else {
+                    "calendar"
+                };
+                ui.split.set_show_sidebar(true);
+                ui.sidebar_stack.set_visible_child_name(page);
+            }),
+        );
 
         let ui = Rc::downgrade(self);
         self.banner.connect_button_clicked(move |_| {
@@ -721,6 +781,7 @@ impl Ui {
 
     /// Brings every view up to date with the document.
     pub fn refresh(self: &Rc<Self>, keep: Option<Id>, rebuild_sidebar: bool) {
+        self.refresh_calendar();
         let (has_doc, can_undo, can_redo) = {
             let mut st = self.state.borrow_mut();
             let focus = st.focus;
@@ -809,6 +870,19 @@ impl Ui {
             self.rebuild_sidebar();
         } else {
             sidebar::update_header(&self.sidebar_slot, tree, focus);
+        }
+    }
+
+    /// Rebuilds the calendar page if it is showing.
+    fn refresh_calendar(self: &Rc<Self>) {
+        if self.sidebar_stack.visible_child_name().as_deref() != Some("calendar") {
+            return;
+        }
+        let st = self.state.borrow();
+        if let Some(doc) = st.doc.as_ref() {
+            crate::timed("show calendar", || {
+                self.calendar.show(self, doc.editor.tree())
+            });
         }
     }
 
@@ -1721,6 +1795,7 @@ impl Ui {
                 "pan" => self.canvas.demo_pan(arg.parse().unwrap_or(1000)),
                 "frames" => self.canvas.record_frames(arg.parse().unwrap_or(1000)),
                 "mergecopy" => self.merge_conflict_copy(),
+                "calendar" => self.sidebar_stack.set_visible_child_name("calendar"),
                 "undo" => self.undo_redo(true),
                 "redo" => self.undo_redo(false),
                 "light" => {
