@@ -19,13 +19,15 @@ fn main() -> glib::ExitCode {
     if std::env::var_os("BLOODLINE_SCREENSHOT").is_some() {
         flags |= gio::ApplicationFlags::NON_UNIQUE;
     }
-    gtk::Window::set_default_icon_name(APP_ID);
     let app = adw::Application::builder()
         .application_id(APP_ID)
         .flags(flags)
         .build();
     // One window per process; files opened later go to it.
     let ui: Rc<RefCell<Option<Rc<window::Ui>>>> = Rc::default();
+
+    // GTK is only initialised once the application starts up.
+    app.connect_startup(|_| gtk::Window::set_default_icon_name(APP_ID));
 
     let about = gio::SimpleAction::new("about", None);
     about.connect_activate(|_, _| {
