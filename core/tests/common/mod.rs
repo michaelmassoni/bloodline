@@ -179,5 +179,8 @@ pub fn fixture() -> Family {
         .couple("Hugo", "Xena", false, None)
         .couple("Xena", "Yuri", true, None)
         .couple("Kim", "Ken", true, M);
+    let mut s = f.e.tree().settings.clone();
+    s.me = Some(f.id("Me"));
+    f.e.update_settings(s).unwrap();
     f
 }

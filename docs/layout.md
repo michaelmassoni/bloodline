@@ -44,6 +44,8 @@ From the focus F:
 - Each person is drawn at most once. If someone would appear twice (cousin marriage, pedigree
   collapse), the second place gets a small **ghost** box joined to the real one by a `ghostLink`
   line. Clicking the ghost focuses the real box.
+- **Step-families of the focus:** the focused person's partners also get their own other
+  partners beside them (outward) with those children below, labelled as step-children.
 - **Half-relatives:** when `others` ≥ 1, each shown ancestor also gets their other partners
   beside them (on the outer side: left for the father's side, right for the mother's), with the
   children of those partnerships (half-siblings of the person below) under them.

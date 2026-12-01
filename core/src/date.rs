@@ -405,3 +405,304 @@ mod tests {
         }
     }
 }
+
+// ---- Human-readable text (English) ----------------------------------------------------------
+
+const MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+
+fn month_from_word(word: &str) -> Option<u8> {
+    let w = word.trim_end_matches('.').to_lowercase();
+    if w.len() < 3 {
+        return None;
+    }
+    MONTHS
+        .iter()
+        .position(|m| m.to_lowercase().starts_with(&w) || (w == "sept" && m.starts_with("Sep")))
+        .map(|i| i as u8 + 1)
+}
+
+impl DatePoint {
+    /// English text: "14 July 1968", "July 1968", "1968", "6 November", "44 BCE".
+    pub fn to_human(&self) -> String {
+        let year = self.year.map(|y| {
+            if y < 0 {
+                format!("{} BCE", -y)
+            } else {
+                y.to_string()
+            }
+        });
+        let month = self.month.map(|m| MONTHS[m as usize - 1]);
+        let mut parts: Vec<String> = Vec::new();
+        match (self.day, month) {
+            (Some(d), Some(m)) => parts.push(format!("{d} {m}")),
+            (Some(d), None) => parts.push(format!("{d} (month unknown)")),
+            (None, Some(m)) => parts.push(m.to_owned()),
+            (None, None) => {}
+        }
+        if let Some(y) = year {
+            parts.push(y);
+        }
+        let mut s = parts.join(" ");
+        if self.approximate {
+            s = format!("about {s}");
+        }
+        if self.uncertain {
+            s.push('?');
+        }
+        s
+    }
+
+    /// Parses one date in common English forms. Day-first for numeric dates (`14/7/1968`).
+    fn parse_human(input: &str) -> Option<DatePoint> {
+        let mut s = input.trim().to_lowercase();
+        let mut point = DatePoint::default();
+        if let Some(rest) = s.strip_suffix('?') {
+            point.uncertain = true;
+            s = rest.trim().to_owned();
+        }
+        for prefix in [
+            "about ", "abt. ", "abt ", "approx. ", "approx ", "circa ", "ca. ", "ca ", "c. ", "c ",
+            "~",
+        ] {
+            if let Some(rest) = s.strip_prefix(prefix) {
+                point.approximate = true;
+                s = rest.trim().to_owned();
+                break;
+            }
+        }
+        if let Some(rest) = s.strip_suffix('~') {
+            point.approximate = true;
+            s = rest.trim().to_owned();
+        }
+        let mut bce = false;
+        for suffix in [" bce", " bc", "bce", "bc"] {
+            if let Some(rest) = s.strip_suffix(suffix) {
+                bce = true;
+                s = rest.trim().to_owned();
+                break;
+            }
+        }
+        if let Ok(edtf) = s.parse::<DatePoint>() {
+            return Some(DatePoint {
+                approximate: point.approximate || edtf.approximate,
+                uncertain: point.uncertain || edtf.uncertain,
+                year: edtf.year.map(|y| if bce { -y } else { y }),
+                ..edtf
+            });
+        }
+
+        let tokens: Vec<&str> = s
+            .split(|c: char| c.is_whitespace() || c == ',' || c == '/' || c == '.' || c == '-')
+            .filter(|t| !t.is_empty())
+            .collect();
+        let num = |t: &str| -> Option<u32> {
+            t.trim_end_matches(|c: char| c.is_ascii_alphabetic())
+                .parse()
+                .ok()
+                .filter(|_| t.chars().next().is_some_and(|c| c.is_ascii_digit()))
+        };
+        let (mut day, mut month, mut year) = (None, None, None);
+        let mut numbers = Vec::new();
+        for t in &tokens {
+            if let Some(m) = month_from_word(t) {
+                if month.is_some() {
+                    return None;
+                }
+                month = Some(m);
+            } else if *t == "of" || *t == "the" {
+                continue;
+            } else {
+                numbers.push(num(t)?);
+            }
+        }
+        match (month.is_some(), numbers.as_slice()) {
+            (true, [y]) if *y > 31 => year = Some(*y),
+            (true, [d]) => day = Some(*d),
+            (true, [d, y]) if *d <= 31 => {
+                day = Some(*d);
+                year = Some(*y);
+            }
+            (true, []) => {}
+            (false, [y]) => year = Some(*y),
+            (false, [m, y]) if *m <= 12 => {
+                month = Some(*m as u8);
+                year = Some(*y);
+            }
+            (false, [d, m, y]) if *m <= 12 => {
+                day = Some(*d);
+                month = Some(*m as u8);
+                year = Some(*y);
+            }
+            _ => return None,
+        }
+        point.day = day.map(|d| d as u8);
+        point.month = month;
+        point.year = match year {
+            Some(y) => Some(
+                i32::try_from(y)
+                    .ok()?
+                    .checked_mul(if bce { -1 } else { 1 })?,
+            ),
+            None => None,
+        };
+        point.validate(input).ok()?;
+        Some(point)
+    }
+}
+
+impl FuzzyDate {
+    /// English text: "14 July 1968", "about 1920", "before 1953", "between 1960 and 1965".
+    pub fn to_human(&self) -> String {
+        match self {
+            FuzzyDate::On(p) => p.to_human(),
+            FuzzyDate::Before(p) => format!("before {}", p.to_human()),
+            FuzzyDate::After(p) => format!("after {}", p.to_human()),
+            FuzzyDate::Between(a, b) => format!("between {} and {}", a.to_human(), b.to_human()),
+        }
+    }
+
+    /// Parses what someone types into a date field: EDTF, or English such as "14 Jul 1968",
+    /// "July 14, 1968", "14/7/1968" (day first), "abt 1920", "before 1953", "after 1900",
+    /// "between 1960 and 1965", "1960-1965", "6 November" (no year) or "44 BC".
+    pub fn parse_human(input: &str) -> Option<FuzzyDate> {
+        let s = input.trim();
+        if s.is_empty() {
+            return None;
+        }
+        if let Ok(d) = s.parse::<FuzzyDate>() {
+            return Some(d);
+        }
+        let lower = s.to_lowercase();
+        for prefix in ["before ", "bef. ", "bef "] {
+            if let Some(rest) = lower.strip_prefix(prefix) {
+                return DatePoint::parse_human(rest).map(FuzzyDate::Before);
+            }
+        }
+        for prefix in ["after ", "aft. ", "aft "] {
+            if let Some(rest) = lower.strip_prefix(prefix) {
+                return DatePoint::parse_human(rest).map(FuzzyDate::After);
+            }
+        }
+        for prefix in ["between ", "bet. ", "bet ", "from "] {
+            if let Some(rest) = lower.strip_prefix(prefix) {
+                for sep in [" and ", " to ", " - ", "-"] {
+                    if let Some((a, b)) = rest.split_once(sep) {
+                        return Some(FuzzyDate::Between(
+                            DatePoint::parse_human(a)?,
+                            DatePoint::parse_human(b)?,
+                        ));
+                    }
+                }
+            }
+        }
+        // "1960-1965" or "1960 to 1965": a range of two plain years.
+        for sep in [" to ", "–", "-"] {
+            if let Some((a, b)) = lower.split_once(sep)
+                && [a, b].iter().all(|x| {
+                    let x = x.trim();
+                    x.len() >= 3 && x.bytes().all(|c| c.is_ascii_digit())
+                })
+            {
+                return Some(FuzzyDate::Between(
+                    DatePoint::parse_human(a)?,
+                    DatePoint::parse_human(b)?,
+                ));
+            }
+        }
+        DatePoint::parse_human(&lower).map(FuzzyDate::On)
+    }
+}
+
+#[cfg(test)]
+mod human_tests {
+    use super::*;
+
+    #[test]
+    fn parses_what_people_type() {
+        let p = |s: &str| FuzzyDate::parse_human(s).map(|d| d.to_string());
+        for (input, want) in [
+            ("14 Jul 1968", "1968-07-14"),
+            ("14 july 1968", "1968-07-14"),
+            ("July 14, 1968", "1968-07-14"),
+            ("14th July 1968", "1968-07-14"),
+            ("14/7/1968", "1968-07-14"),
+            ("14.07.1968", "1968-07-14"),
+            ("7/1968", "1968-07"),
+            ("July 1968", "1968-07"),
+            ("sept 1968", "1968-09"),
+            ("1968", "1968"),
+            ("1968-07-14", "1968-07-14"),
+            ("6 November", "XXXX-11-06"),
+            ("Nov 6", "XXXX-11-06"),
+            ("abt 1920", "1920~"),
+            ("about July 1920", "1920-07~"),
+            ("c. 1920", "1920~"),
+            ("circa 1920", "1920~"),
+            ("1920?", "1920?"),
+            ("before 1953", "../1953"),
+            ("bef. 1953", "../1953"),
+            ("after 1 Jan 1900", "1900-01-01/.."),
+            ("between 1960 and 1965", "1960/1965"),
+            ("1960-1965", "1960/1965"),
+            ("1960 to 1965", "1960/1965"),
+            ("44 BC", "-0044"),
+            ("15 March 44 BCE", "-0044-03-15"),
+        ] {
+            assert_eq!(p(input).as_deref(), Some(want), "{input:?}");
+        }
+        for bad in [
+            "",
+            "yesterday",
+            "31 Feb 1968",
+            "14 13 1968",
+            "July August 1968",
+            "x1968",
+        ] {
+            assert_eq!(p(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn human_text() {
+        let h = |s: &str| s.parse::<FuzzyDate>().unwrap().to_human();
+        assert_eq!(h("1968-07-14"), "14 July 1968");
+        assert_eq!(h("1968-07"), "July 1968");
+        assert_eq!(h("XXXX-11-06"), "6 November");
+        assert_eq!(h("1920~"), "about 1920");
+        assert_eq!(h("../1953"), "before 1953");
+        assert_eq!(h("1960/1965-03"), "between 1960 and March 1965");
+        assert_eq!(h("-0044-03-15"), "15 March 44 BCE");
+        assert_eq!(h("1920?"), "1920?");
+    }
+
+    #[test]
+    fn human_round_trips() {
+        for s in [
+            "1968-07-14",
+            "1968-07",
+            "XXXX-11-06",
+            "1920~",
+            "../1953",
+            "1953/..",
+            "1960/1965",
+            "-0044-03-15",
+            "1920?",
+        ] {
+            let d: FuzzyDate = s.parse().unwrap();
+            assert_eq!(FuzzyDate::parse_human(&d.to_human()), Some(d), "{s}");
+        }
+    }
+}

@@ -330,10 +330,41 @@ The FamilyScript importer is exact. Every FamilyScript fact has a home:
 | `p` line `g` (`o<text>` → `other` + `kindDescription`) | `kind` |
 | `p` line `b r m+w t n+y s d a f z` | `events.start`, `engagement`, `marriage`, `restart`, `remarriage`, `separation`, `divorce`, `annulment`, `end`, `finalEnd` |
 
-GEDCOM mapping is written when that importer is built (milestone 5).
 
 FamilyScript dates convert as follows. `YYYYMMDD` (years of 4 to 9 digits) becomes EDTF, with `00`
 or `0000` parts becoming `X`s or being dropped from the end. The `B` prefix (BCE) becomes a minus.
 The suffixes `~` (approximate), `>` (before) and `<` (after) become `~`, `../d` and `d/..`. A
 hyphenated range `a-b` becomes `a/b`. For example, `00001106` → `XXXX-11-06`,
 `20050400~` → `2005-04~`, `B00270330` → `-0027-03-30`, `19530000>` → `../1953`.
+
+## Mapping to and from GEDCOM
+
+Bloodline reads GEDCOM 5.5.1 and 7.0 (`.ged`) and GEDZIP (`.gdz`), and writes GEDCOM 7.0 by
+default, 5.5.1 for older programs, or GEDZIP with photos. The code is in `core/src/gedcom/`.
+
+| Bloodline | GEDCOM |
+|---|---|
+| Person | `INDI`, with `UID` (7.0) or `_UID` (5.5.1) set to the person's id, so re-importing keeps ids |
+| `name.given`, `title`, `nickname`, `suffix` | `NAME` value and `GIVN`, `NPFX`, `NICK`, `NSFX` |
+| birth surname / current surname | `NAME /birth surname/` + `SURN`; the current surname as `_MARNM` (5.5.1, as Family Echo writes it) or a second `NAME` with `TYPE MARRIED` (7.0) |
+| `gender` | `SEX` `F`/`M`; other is `X` in 7.0, `U` in 5.5.1 |
+| birth, death (+ cause), burial | `BIRT`, `DEAT` (`DEAT Y` when deceased with no details) + `CAUS`, `BURI` |
+| `bio.profession`, `company` | `OCCU` + `AGNC` |
+| contact | `RESI` with `ADDR`, `PHON` (home, mobile, work in that order), `EMAIL`, `WWW` |
+| custom fields | `FACT` with `TYPE` = the field's label |
+| interests, activities, colour, flag, pet | `_INTERESTS`, `_ACTIVITIES`, `_COLOR`, `_FLAG`, `_PET` |
+| notes | `NOTE` (multi-line with `CONT`) |
+| photos and files | `OBJE` records with `FILE` (paths `media/<uuid>.<ext>`, inside a GEDZIP) |
+| starting person | `HEAD._ROOT` (import also accepts Family Echo's `HEAD.SUBM` pointing at a person) |
+| Partnership | `FAM` with `HUSB` (the male partner, or the first) and `WIFE`; `MARR`, `ENGA`, `DIV`, `ANUL`; `EVEN` with `TYPE Relationship`, `Separation`, `Reconciliation`, `Remarriage`, `Ending`; `_CURRENT Y`/`N` |
+| Parent set | `CHIL` on the parents' `FAM`, `FAMC` on the child in rank order with `PEDI`: adopted, foster, or (7.0) `OTHER` + `PHRASE` step/guardian/godparent/owner |
+| co-parents with no partnership | a `FAM` marked `_COPARENTS Y`, so re-importing doesn't invent a partnership |
+| dates | `14 JUL 1968`, `ABT`, `BEF`, `AFT`, `BET … AND …`, `BCE`/`B.C.`; dates GEDCOM can't express (a birthday with no year) go in `PHRASE` (7.0) or `(…)` (5.5.1) |
+
+On import, structures Bloodline doesn't map are kept verbatim in the record's `extra.gedcom`
+and written back on export. `CHAN`, `CREA` and `RIN` are dropped. Partnership `kind` comes from the
+events (annulled, divorced, married, engaged), or `Relationship` for Family Echo's unmarried
+couples with a start date.
+
+**Family Echo users should import FamilyScript rather than GEDCOM:** Family Echo's GEDCOM export
+leaves out companies, partnership types without dates, and birthdays with no year.

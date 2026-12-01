@@ -1,7 +1,10 @@
 # Relationship labels
 
-Bloodline labels every person relative to the focused person ("Mary is your great-aunt"). The
-sidebar shows the label for the selected person, and the tree can show one under each box.
+Bloodline labels every person relative to "me", the person marked as the tree's owner ("This Is
+Me"), whoever is focused: focusing on your grandfather changes the view, not the words. A tree
+with no "me" uses its starting person (`settings.defaultFocus`) instead, and only a tree with
+neither is labelled relative to the focused person. The sidebar shows the label for the
+selected person, and the tree can show one under each box.
 `bloodline-core` computes the labels, so both apps word them identically.
 
 ## Which links count

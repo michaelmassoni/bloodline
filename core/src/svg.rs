@@ -2,7 +2,9 @@
 
 use std::fmt::Write;
 
+use crate::file::Document;
 use crate::layout::{Layout, LineKind, Role};
+use crate::layout::{PHOTO_SIZE, PHOTO_SPACE, PersonBox};
 use crate::model::Gender;
 
 const PAD: f64 = 24.0;
@@ -39,7 +41,8 @@ fn fill(gender: Option<Gender>, colour: &str) -> String {
     .to_owned()
 }
 
-pub fn render(layout: &Layout) -> String {
+/// Renders the layout. With a document, profile photos are embedded in the SVG.
+pub fn render(layout: &Layout, document: Option<&Document>) -> String {
     let (w, h) = (layout.width + 2.0 * PAD, layout.height + 2.0 * PAD);
     let mut s = String::new();
     let _ = writeln!(
@@ -94,6 +97,10 @@ pub fn render(layout: &Layout) -> String {
             fill(b.gender, &b.colour),
         );
         let mut y = b.y + 22.0;
+        if layout.show_photos {
+            photo(&mut s, b, document);
+            y += PHOTO_SPACE;
+        }
         for (t, size, weight) in [
             (&b.given, 14.0, "600"),
             (&b.surname, 14.0, "600"),
@@ -118,4 +125,80 @@ pub fn render(layout: &Layout) -> String {
     }
     s.push_str("</g>\n</svg>\n");
     s
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
+        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(T[((n >> (18 - 6 * i)) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// Initials for a box without a photo: "Mary Alice" "Smith" → "MS".
+pub fn initials(b: &PersonBox) -> String {
+    [&b.given, &b.surname]
+        .iter()
+        .filter_map(|s| s.chars().next())
+        .flat_map(char::to_uppercase)
+        .collect()
+}
+
+/// The round photo (or initials) at the top of a box.
+fn photo(s: &mut String, b: &PersonBox, document: Option<&Document>) {
+    let r = PHOTO_SIZE / 2.0;
+    let (cx, cy) = (b.x + b.width / 2.0, b.y + 8.0 + r);
+    let data = b.photo.zip(document).and_then(|(id, doc)| {
+        let m = doc.tree.media.get(&id)?;
+        Some((m.mime.clone(), doc.media.get(&m.file)?))
+    });
+    match data {
+        Some((mime, bytes)) => {
+            let clip = format!("clip-{}", b.person.simple());
+            let _ = writeln!(
+                s,
+                r#"<clipPath id="{clip}"><circle cx="{cx}" cy="{cy}" r="{r}"/></clipPath><image href="data:{mime};base64,{}" x="{}" y="{}" width="{PHOTO_SIZE}" height="{PHOTO_SIZE}" preserveAspectRatio="xMidYMid slice" clip-path="url(#{clip})"/>"#,
+                base64(bytes),
+                cx - r,
+                cy - r,
+            );
+        }
+        None => {
+            let _ = writeln!(
+                s,
+                r##"<circle cx="{cx}" cy="{cy}" r="{r}" fill="#ffffff" fill-opacity="0.6"/><text x="{cx}" y="{}" font-size="18" font-weight="600" text-anchor="middle" fill="#555">{}</text>"##,
+                cy + 6.0,
+                escape(&initials(b))
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn base64_matches_rfc4648() {
+        for (input, want) in [
+            ("", ""),
+            ("f", "Zg=="),
+            ("fo", "Zm8="),
+            ("foo", "Zm9v"),
+            ("foobar", "Zm9vYmFy"),
+        ] {
+            assert_eq!(super::base64(input.as_bytes()), want);
+        }
+    }
 }

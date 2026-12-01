@@ -1,9 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["core", "cli"]
+members = ["core", "cli", "desktop"]
 
 [workspace.package]
-version = "0.0.0"
+version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/michaelmassoni/bloodline"
@@ -14,3 +14,7 @@ unsafe_code = "forbid"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
+
+# Optimise dependencies even in debug builds: image decoding and GTK are slow unoptimised.
+[profile.dev.package."*"]
+opt-level = 2

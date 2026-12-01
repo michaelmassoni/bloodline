@@ -7,9 +7,11 @@
 pub mod date;
 pub mod edit;
 pub mod file;
+pub mod gedcom;
 pub mod import;
 pub mod layout;
 pub mod model;
+pub mod photo;
 pub mod relationship;
 pub mod svg;
 pub mod validate;

@@ -1,0 +1,85 @@
+//! Bloodline for the Linux desktop.
+
+mod canvas;
+mod render;
+mod sidebar;
+mod window;
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use adw::prelude::*;
+use gtk::{gio, glib};
+
+const APP_ID: &str = "io.github.michaelmassoni.Bloodline";
+
+fn main() -> glib::ExitCode {
+    // Automated checks run as a separate instance, so they never touch a window in use.
+    let mut flags = gio::ApplicationFlags::HANDLES_OPEN;
+    if std::env::var_os("BLOODLINE_SCREENSHOT").is_some() {
+        flags |= gio::ApplicationFlags::NON_UNIQUE;
+    }
+    gtk::Window::set_default_icon_name(APP_ID);
+    let app = adw::Application::builder()
+        .application_id(APP_ID)
+        .flags(flags)
+        .build();
+    // One window per process; files opened later go to it.
+    let ui: Rc<RefCell<Option<Rc<window::Ui>>>> = Rc::default();
+
+    let about = gio::SimpleAction::new("about", None);
+    about.connect_activate(|_, _| {
+        let dialog = adw::AboutDialog::builder()
+            .application_name("Bloodline")
+            .application_icon(APP_ID)
+            .version(env!("CARGO_PKG_VERSION"))
+            .license_type(gtk::License::Gpl30)
+            .website("https://github.com/michaelmassoni/bloodline")
+            .comments("A family tree kept in a file you own")
+            .build();
+        if let Some(w) = gio::Application::default()
+            .and_downcast::<adw::Application>()
+            .and_then(|a| a.active_window())
+        {
+            dialog.present(Some(&w));
+        }
+    });
+    app.add_action(&about);
+
+    let get_ui = {
+        let ui = ui.clone();
+        move |app: &adw::Application| -> Rc<window::Ui> {
+            ui.borrow_mut()
+                .get_or_insert_with(|| window::Ui::new(app))
+                .clone()
+        }
+    };
+
+    let g = get_ui.clone();
+    app.connect_activate(move |app| {
+        let fresh = app.active_window().is_none();
+        let ui = g(app);
+        ui.window.present();
+        if fresh {
+            if let Ok(path) = std::env::var("BLOODLINE_OPEN") {
+                ui.open_path(std::path::Path::new(&path));
+            } else {
+                ui.open_last();
+            }
+            if let Ok(script) = std::env::var("BLOODLINE_ACTIONS") {
+                ui.run_script(&script);
+            }
+            if let Ok(path) = std::env::var("BLOODLINE_SCREENSHOT") {
+                ui.screenshot_and_quit(path.into());
+            }
+        }
+    });
+    app.connect_open(move |app, files, _| {
+        let ui = get_ui(app);
+        ui.window.present();
+        if let Some(path) = files.first().and_then(|f| f.path()) {
+            ui.open_path(&path);
+        }
+    });
+    app.run()
+}

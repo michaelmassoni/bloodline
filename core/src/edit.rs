@@ -638,6 +638,69 @@ impl Editor {
         })
     }
 
+    // ---- Photos ---------------------------------------------------------------------------
+
+    /// Sets a person's profile photo from image bytes (prepared by [`crate::photo::prepare`]).
+    /// Returns the new media record's id.
+    pub fn set_photo(
+        &mut self,
+        person: Id,
+        photo: crate::photo::Prepared,
+    ) -> Result<Id, EditError> {
+        self.require(person)?;
+        let id = self.ids.new_id();
+        let file = format!("media/{id}.jpg");
+        let sha256 = crate::file::sha256_hex(&photo.bytes);
+        // The bytes live beside the tree; undo only needs the records, because saving writes
+        // only files a live media record refers to.
+        self.document.media.insert(file.clone(), photo.bytes);
+        let old = self.tree().people[&person].photo;
+        self.run("Change photo", |t| {
+            if let Some(old) = old
+                && let Some(m) = t.tree.media.get(&old).cloned()
+                && m.people == vec![person]
+            {
+                t.delete::<Media>(old);
+            }
+            t.put(
+                id,
+                Media {
+                    file,
+                    mime: photo.mime.into(),
+                    name: "Photo".into(),
+                    people: vec![person],
+                    sha256,
+                    ..Media::default()
+                },
+            );
+            let mut p = t.tree.people[&person].clone();
+            p.photo = Some(id);
+            t.put(person, p);
+            Ok(id)
+        })
+    }
+
+    /// Removes a person's profile photo (the file too, unless it is attached elsewhere).
+    pub fn remove_photo(&mut self, person: Id) -> Result<(), EditError> {
+        self.require(person)?;
+        let Some(old) = self.tree().people[&person].photo else {
+            return Ok(());
+        };
+        self.run("Remove photo", |t| {
+            if t.tree
+                .media
+                .get(&old)
+                .is_some_and(|m| m.people == vec![person])
+            {
+                t.delete::<Media>(old);
+            }
+            let mut p = t.tree.people[&person].clone();
+            p.photo = None;
+            t.put(person, p);
+            Ok(())
+        })
+    }
+
     // ---- Tree-wide ------------------------------------------------------------------------
 
     pub fn update_settings(&mut self, settings: Settings) -> Result<(), EditError> {
@@ -881,5 +944,47 @@ mod tests {
         e.delete_field(f).unwrap();
         assert!(e.tree().people[&me].custom.is_empty());
         assert!(validate(e.tree()).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod photo_tests {
+    use super::*;
+
+    #[test]
+    fn set_and_remove_photo_with_undo() {
+        let (mut e, me) = Editor::new_tree(
+            "T",
+            IdSource::Sequential(0),
+            Clock::Stepping(Timestamp::from_millis(0)),
+        );
+        let photo = crate::photo::Prepared {
+            bytes: vec![0xff, 0xd8, 1, 2, 3],
+            mime: "image/jpeg",
+            width: 1,
+            height: 1,
+        };
+        let first = e.set_photo(me, photo.clone()).unwrap();
+        let second = e.set_photo(me, photo).unwrap();
+        assert!(
+            e.tree().media[&first].meta.deleted,
+            "replaced photo is removed"
+        );
+        assert_eq!(e.tree().people[&me].photo, Some(second));
+        let bytes = crate::file::to_bytes(e.document()).unwrap();
+        let opened = crate::file::from_bytes(&bytes).unwrap();
+        assert!(opened.issues.is_empty(), "{:?}", opened.issues);
+        assert_eq!(
+            opened.document.media.len(),
+            1,
+            "only the live photo is saved"
+        );
+        e.remove_photo(me).unwrap();
+        assert_eq!(e.tree().people[&me].photo, None);
+        e.undo();
+        assert_eq!(e.tree().people[&me].photo, Some(second));
+        e.undo();
+        assert_eq!(e.tree().people[&me].photo, Some(first));
+        assert!(!e.tree().media[&first].meta.deleted);
     }
 }

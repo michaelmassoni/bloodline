@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/vnd.bloodline+zip">
+    <comment>Bloodline family tree</comment>
+    <sub-class-of type="application/zip"/>
+    <glob pattern="*.bloodline"/>
+    <!-- The first zip entry is the stored "mimetype" file (docs/format.md). -->
+    <magic priority="70">
+      <match type="string" offset="30" value="mimetypeapplication/vnd.bloodline+zip"/>
+    </magic>
+    <icon name="io.github.michaelmassoni.Bloodline"/>
+  </mime-type>
+</mime-info>

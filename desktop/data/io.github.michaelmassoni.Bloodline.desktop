@@ -1,0 +1,13 @@
+[Desktop Entry]
+Name=Bloodline
+GenericName=Family Tree
+Comment=Keep your family tree in a file you own
+Exec=bloodline-desktop %F
+Icon=io.github.michaelmassoni.Bloodline
+Terminal=false
+Type=Application
+Categories=GTK;GNOME;Office;
+Keywords=family;tree;genealogy;ancestry;ancestors;relatives;GEDCOM;
+MimeType=application/vnd.bloodline+zip;
+StartupNotify=true
+StartupWMClass=io.github.michaelmassoni.Bloodline

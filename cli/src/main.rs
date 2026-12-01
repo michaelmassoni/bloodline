@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use bloodline_core::edit::IdSource;
 use bloodline_core::file;
-use bloodline_core::import::familyscript;
 use bloodline_core::layout::{self, LayoutOptions};
 use bloodline_core::model::{Id, Person, Timestamp, Tree};
 use bloodline_core::relationship::Relations;
@@ -26,8 +25,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Import a Family Echo FamilyScript file into a new .bloodline file. Photos named
-    /// image-<id>.jpg beside the input are attached.
+    /// Import a Family Echo FamilyScript (.txt), GEDCOM (.ged) or GEDZIP (.gdz) file into a new
+    /// .bloodline file, with photos found beside it.
     Import {
         input: PathBuf,
         /// Output file (default: the input name with .bloodline).
@@ -39,6 +38,14 @@ enum Command {
         /// Replace the output file if it exists.
         #[arg(short, long)]
         force: bool,
+    },
+    /// Export a .bloodline file as GEDCOM 7 (.ged), GEDCOM 5.5.1 or GEDZIP with photos (.gdz).
+    Export {
+        file: PathBuf,
+        output: PathBuf,
+        /// Write GEDCOM 5.5.1 instead of 7.0 (for older programs; ignored for .gdz).
+        #[arg(long)]
+        v551: bool,
     },
     /// Draw the tree around one person as an SVG file.
     RenderSvg {
@@ -58,6 +65,9 @@ enum Command {
         /// Show relationship labels under each name.
         #[arg(short, long)]
         labels: bool,
+        /// Show photos (or initials) in each box.
+        #[arg(long)]
+        photos: bool,
     },
     /// List how everyone in the tree is related to one person.
     Relations {
@@ -83,6 +93,29 @@ fn main() -> Result<()> {
             force,
         } => import(&input, output, name, force),
         Command::Info { file, people } => info(&file, people),
+        Command::Export { file, output, v551 } => {
+            let doc = file::open(&file)?.document;
+            let gdz = output
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("gdz"));
+            let bytes = if gdz {
+                bloodline_core::gedcom::export::export_gedzip(&doc)?
+            } else {
+                let v = if v551 {
+                    bloodline_core::gedcom::Version::V551
+                } else {
+                    bloodline_core::gedcom::Version::V7
+                };
+                bloodline_core::gedcom::export::export(&doc, v).into_bytes()
+            };
+            fs::write(&output, bytes)?;
+            println!(
+                "Exported {} people to {}",
+                doc.tree.living_people().count(),
+                output.display()
+            );
+            Ok(())
+        }
         Command::RenderSvg {
             file,
             focus,
@@ -91,6 +124,7 @@ fn main() -> Result<()> {
             children,
             others,
             labels,
+            photos,
         } => {
             let opened = file::open(&file)?;
             let tree = &opened.document.tree;
@@ -100,9 +134,10 @@ fn main() -> Result<()> {
                 children,
                 others,
                 show_labels: labels,
+                show_photos: photos,
             };
             let l = layout::layout(tree, focus, &opts);
-            fs::write(&output, svg::render(&l))?;
+            fs::write(&output, svg::render(&l, Some(&opened.document)))?;
             println!(
                 "Drew {} boxes around {} into {}",
                 l.boxes.len(),
@@ -130,23 +165,17 @@ fn main() -> Result<()> {
 }
 
 fn import(input: &Path, output: Option<PathBuf>, name: Option<String>, force: bool) -> Result<()> {
-    let text = fs::read_to_string(input).with_context(|| format!("reading {}", input.display()))?;
     let output = output.unwrap_or_else(|| input.with_extension("bloodline"));
     if output.exists() && !force {
         bail!("{} exists; pass --force to replace it", output.display());
     }
-    let stem = input
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "Family".into());
-    let now = Timestamp::now();
-    let mut ids = IdSource::Random;
-    let mut result = familyscript::import(&text, "", &mut ids, now);
-    result.document.tree.name = name.or(result.title.clone()).unwrap_or(stem);
-    let dir = input.parent().unwrap_or(Path::new("."));
-    let photos = familyscript::attach_images(&mut result, &mut ids, now, |id| {
-        fs::read(dir.join(format!("image-{id}.jpg"))).ok()
-    });
+    let mut result =
+        bloodline_core::import::from_path(input, &mut IdSource::Random, Timestamp::now())
+            .with_context(|| format!("importing {}", input.display()))?;
+    if let Some(name) = name {
+        result.document.tree.name = name;
+    }
+    let photos = result.media;
     for w in &result.warnings {
         eprintln!("warning: {w}");
     }
