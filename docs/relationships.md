@@ -47,8 +47,9 @@ short), then "once removed", "twice removed", "3× removed". Removed cousins don
 the sidebar adds "(your parent's first cousin)" when `a > b` to make it clear.
 
 **Half relations:** when F and T descend from just one of the common ancestors (not both of a
-couple), prefix "half-": half-sister, half-aunt, half-first cousin. Full siblings must share two
-kinship parents; sharing one is a half sibling. Siblings with the same parents in different
+couple), prefix "half-": half-sister, half-aunt, half-first cousin. Two people are full siblings
+when they have kinship parent sets with the same parents (two siblings with the same single
+known mother are full siblings); sharing only some parents makes them half siblings. Siblings with the same parents in different
 parent-set ranks (one adopted) are still full siblings.
 
 **Double relations** (two pairs of siblings marrying, pedigree collapse): use the closest path for

@@ -1,0 +1,34 @@
+# An invented family for checking layouts by eye. Not real people.
+iGUS	pAugustus	lHale	gm	b19020304	d19700101
+iGWEN	pGwendolyn	lHale	qMarsh	gf	b19050607	sGUS	d19800101
+iGUS	sGWEN
+iAL	pAlbert	lHale	gm	b19300101	mGWEN	fGUS	sBET	d20050101
+iBET	pBetty	lHale	qWood	gf	b19320202	sAL
+iGRE	pGreta	lHale	gf	b19330303	mGWEN	fGUS
+iOLI	pOlive	lStone	gf	b19350505
+iHAL	pHarold	lStone	gm	b19600606	mOLI	fAL
+iDON	pDonald	lHale	gm	b19550707	mBET	fAL	sMAR
+iANN	pAnn	lBerg	qHale	gf	b19570808	mBET	fAL	sULF
+iULF	pUlf	lBerg	gm	b19560101	sANN
+iCAR	pCara	lBerg	gf	b19800101	mANN	fULF
+iMMO	pMorris	lQuinn	gm	b19280101
+iMMA	pMaud	lQuinn	gf	b19290101	sMMO
+iMMO	sMMA
+iMAR	pMary	lHale	qQuinn	gf	b19580909	mMMA	fMMO	sDON
+iERI	pErin	lFox	gf	b19560101
+iHAT	pHattie	lFox	gf	b19780101	mERI	fDON
+iME	pJane	lHale	gf	b19900505	mMAR	fDON	sHUG
+iTOM	pTom	lHale	gm	b19900505	mMAR	fDON
+iSUE	pSue	lPark	qHale	gf	b19850101	mMAR	fDON	sSAM
+iSAM	pSam	lPark	gm	b19840101	sSUE
+iNIA	pNia	lPark	gf	b20100101	mSUE	fSAM
+iHUG	pHugo	lReyes	gm	b19880101	sME
+iXEN	pXena	lCole	gf	b19890101
+iSTA	pStan	lReyes	gm	b20120101	mXEN	fHUG
+iKIM	pKim	lReyes	gf	b20150101	mME	fHUG
+iARI	pAri	lReyes	gm	b20170101	mME	fHUG	Va
+iFAY	pFay	lNorth	gf	b20160101	mME	Vf
+iREX	pRex	Rdog	mME
+pDON ERI	e1	gd	m19750101	d19790101
+pDON MAR	e2	gm	m19820601	wMelbourne
+pHUG XEN	e1	gr

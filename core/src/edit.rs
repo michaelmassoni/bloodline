@@ -1,0 +1,885 @@
+//! Edit commands with undo and redo.
+//!
+//! Both apps change a tree only through [`Editor`]. Each command runs as one transaction that
+//! records every record's state before and after, so undo and redo restore it exactly (including
+//! `modified` timestamps), and the apps share one set of editing rules.
+
+use std::collections::BTreeMap;
+
+use uuid::Uuid;
+
+use crate::file::Document;
+use crate::model::{
+    CustomField, Gender, Id, Media, Meta, ParentKind, ParentSet, Partnership, Person, Record,
+    Settings, Timestamp, Tree, sorted,
+};
+
+const MAX_UNDO: usize = 200;
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum EditError {
+    #[error("no such person")]
+    NoSuchPerson,
+    #[error("no such record")]
+    NoSuchRecord,
+    #[error("this person already has two parents")]
+    TooManyParents,
+    #[error("add a parent first, so the sibling has someone in common")]
+    NoParents,
+    #[error("a parent set holds one or two parents")]
+    BadParentCount,
+    #[error("a person can't be their own parent or partner")]
+    SelfReference,
+    #[error("parent set rank must be 1, 2 or 3")]
+    BadRank,
+    #[error("these two people are already partners")]
+    AlreadyPartners,
+    #[error("the file is read-only")]
+    ReadOnly,
+}
+
+/// Where new ids come from: random UUIDv7s normally, sequential ones in tests.
+#[derive(Debug, Clone)]
+pub enum IdSource {
+    Random,
+    Sequential(u128),
+}
+
+impl IdSource {
+    pub fn new_id(&mut self) -> Id {
+        match self {
+            IdSource::Random => Uuid::now_v7(),
+            IdSource::Sequential(n) => {
+                *n += 1;
+                Uuid::from_u128(*n)
+            }
+        }
+    }
+}
+
+/// Where timestamps come from: the system clock normally, a fixed or stepping one in tests.
+#[derive(Debug, Clone)]
+pub enum Clock {
+    System,
+    /// Starts at the given time and advances one second per edit.
+    Stepping(Timestamp),
+}
+
+impl Clock {
+    fn now(&mut self) -> Timestamp {
+        match self {
+            Clock::System => Timestamp::now(),
+            Clock::Stepping(t) => {
+                *t = Timestamp::from_millis(t.as_millis() + 1000);
+                *t
+            }
+        }
+    }
+}
+
+// ---- Changes --------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq)]
+enum Change {
+    Person(Id, Box<(Option<Person>, Option<Person>)>),
+    Partnership(Id, Box<(Option<Partnership>, Option<Partnership>)>),
+    ParentSet(Id, Box<(Option<ParentSet>, Option<ParentSet>)>),
+    Field(Id, Box<(Option<CustomField>, Option<CustomField>)>),
+    Media(Id, Box<(Option<Media>, Option<Media>)>),
+    Settings(Box<Settings>, Box<Settings>),
+}
+
+/// A record type stored in one of the tree's collections.
+trait Stored: Record {
+    fn map(tree: &mut Tree) -> &mut BTreeMap<Id, Self>;
+    fn change(id: Id, before: Option<Self>, after: Option<Self>) -> Change;
+}
+
+macro_rules! stored {
+    ($t:ty, $field:ident, $variant:ident) => {
+        impl Stored for $t {
+            fn map(tree: &mut Tree) -> &mut BTreeMap<Id, Self> {
+                &mut tree.$field
+            }
+            fn change(id: Id, before: Option<Self>, after: Option<Self>) -> Change {
+                Change::$variant(id, Box::new((before, after)))
+            }
+        }
+    };
+}
+stored!(Person, people, Person);
+stored!(Partnership, partnerships, Partnership);
+stored!(ParentSet, parent_sets, ParentSet);
+stored!(CustomField, fields, Field);
+stored!(Media, media, Media);
+
+fn set<T: Stored>(tree: &mut Tree, id: Id, value: Option<T>) {
+    match value {
+        Some(v) => {
+            T::map(tree).insert(id, v);
+        }
+        None => {
+            T::map(tree).remove(&id);
+        }
+    }
+}
+
+impl Change {
+    fn apply(&self, tree: &mut Tree, forward: bool) {
+        macro_rules! pick {
+            ($id:expr, $b:expr, $a:expr) => {
+                set(tree, *$id, if forward { $a.clone() } else { $b.clone() })
+            };
+        }
+        match self {
+            Change::Person(id, d) => pick!(id, d.0, d.1),
+            Change::Partnership(id, d) => pick!(id, d.0, d.1),
+            Change::ParentSet(id, d) => pick!(id, d.0, d.1),
+            Change::Field(id, d) => pick!(id, d.0, d.1),
+            Change::Media(id, d) => pick!(id, d.0, d.1),
+            Change::Settings(b, a) => {
+                tree.settings = if forward {
+                    (**a).clone()
+                } else {
+                    (**b).clone()
+                }
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct ChangeSet {
+    seq: u64,
+    label: &'static str,
+    changes: Vec<Change>,
+}
+
+/// One command in progress: applies changes to the tree as it goes and records them.
+struct Txn<'a> {
+    tree: &'a mut Tree,
+    now: Timestamp,
+    ids: &'a mut IdSource,
+    changes: Vec<Change>,
+}
+
+impl Txn<'_> {
+    fn new_id(&mut self) -> Id {
+        self.ids.new_id()
+    }
+
+    /// Stores a record, stamping `modified` (and `created` for a new one).
+    fn put<T: Stored>(&mut self, id: Id, mut value: T) {
+        let before = T::map(self.tree).get(&id).cloned();
+        let deleted = value.meta().deleted;
+        // Compare content only: the caller's metadata is replaced either way.
+        if let Some(b) = &before {
+            *value.meta_mut() = Meta {
+                deleted,
+                ..b.meta().clone()
+            };
+            if *b == value {
+                return;
+            }
+        }
+        *value.meta_mut() = Meta {
+            created: before.as_ref().map_or(self.now, |b| b.meta().created),
+            modified: self.now,
+            deleted,
+        };
+        T::map(self.tree).insert(id, value.clone());
+        self.changes.push(T::change(id, before, Some(value)));
+    }
+
+    fn delete<T: Stored>(&mut self, id: Id) {
+        if let Some(existing) = T::map(self.tree).get(&id).filter(|r| !r.is_deleted()) {
+            let t = existing.tombstone(self.now);
+            self.put(id, t);
+        }
+    }
+
+    fn settings(&mut self, settings: Settings) {
+        if self.tree.settings != settings {
+            let before = std::mem::replace(&mut self.tree.settings, settings.clone());
+            self.changes
+                .push(Change::Settings(Box::new(before), Box::new(settings)));
+        }
+    }
+
+    fn new_person(&mut self, gender: Option<Gender>) -> Id {
+        let id = self.new_id();
+        let person = Person {
+            gender,
+            ..Person::default()
+        };
+        self.put(id, person);
+        id
+    }
+
+    fn new_parent_set(&mut self, child: Id, parents: Vec<Id>, kind: ParentKind, rank: u8) -> Id {
+        let id = self.new_id();
+        let set = ParentSet {
+            child: Some(child),
+            parents: sorted(parents),
+            kind: (kind != ParentKind::Biological).then_some(kind),
+            rank,
+            ..ParentSet::default()
+        };
+        self.put(id, set);
+        id
+    }
+
+    fn new_partnership(&mut self, a: Id, b: Id, current: bool) -> Id {
+        let id = self.new_id();
+        let p = Partnership {
+            people: sorted(vec![a, b]),
+            current,
+            ..Partnership::default()
+        };
+        self.put(id, p);
+        id
+    }
+}
+
+// ---- Editor ---------------------------------------------------------------------------------
+
+/// The relative to add with [`Editor::add_relative`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Relative {
+    Parent,
+    /// A current partner, or a former one with `current: false`.
+    Partner {
+        current: bool,
+    },
+    /// A child, optionally with a co-parent (who should be a partner of the person).
+    Child {
+        with: Option<Id>,
+    },
+    Sibling,
+}
+
+/// An open document plus its undo history.
+pub struct Editor {
+    document: Document,
+    read_only: bool,
+    undo: Vec<ChangeSet>,
+    redo: Vec<ChangeSet>,
+    next_seq: u64,
+    saved_seq: u64,
+    pub ids: IdSource,
+    pub clock: Clock,
+}
+
+impl Editor {
+    pub fn new(document: Document, read_only: bool) -> Self {
+        Self {
+            document,
+            read_only,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            next_seq: 1,
+            saved_seq: 0,
+            ids: IdSource::Random,
+            clock: Clock::System,
+        }
+    }
+
+    /// A new, empty tree with one unnamed person who is the default focus and "me".
+    pub fn new_tree(name: &str, mut ids: IdSource, mut clock: Clock) -> (Self, Id) {
+        let now = clock.now();
+        let mut tree = Tree::new(ids.new_id(), name, now);
+        let me = ids.new_id();
+        tree.people.insert(
+            me,
+            Person {
+                meta: Meta::new(now),
+                ..Person::default()
+            },
+        );
+        tree.settings.default_focus = Some(me);
+        tree.settings.me = Some(me);
+        let mut editor = Self::new(
+            Document {
+                tree,
+                media: BTreeMap::new(),
+            },
+            false,
+        );
+        editor.ids = ids;
+        editor.clock = clock;
+        (editor, me)
+    }
+
+    pub fn document(&self) -> &Document {
+        &self.document
+    }
+
+    pub fn tree(&self) -> &Tree {
+        &self.document.tree
+    }
+
+    pub fn is_read_only(&self) -> bool {
+        self.read_only
+    }
+
+    /// True when there are changes since the last [`Editor::mark_saved`].
+    pub fn is_dirty(&self) -> bool {
+        self.undo.last().map_or(0, |c| c.seq) != self.saved_seq
+    }
+
+    pub fn mark_saved(&mut self) {
+        self.saved_seq = self.undo.last().map_or(0, |c| c.seq);
+    }
+
+    pub fn undo_label(&self) -> Option<&'static str> {
+        self.undo.last().map(|c| c.label)
+    }
+
+    pub fn redo_label(&self) -> Option<&'static str> {
+        self.redo.last().map(|c| c.label)
+    }
+
+    pub fn undo(&mut self) -> Option<&'static str> {
+        let set = self.undo.pop()?;
+        for change in set.changes.iter().rev() {
+            change.apply(&mut self.document.tree, false);
+        }
+        let label = set.label;
+        self.redo.push(set);
+        Some(label)
+    }
+
+    pub fn redo(&mut self) -> Option<&'static str> {
+        let set = self.redo.pop()?;
+        for change in &set.changes {
+            change.apply(&mut self.document.tree, true);
+        }
+        let label = set.label;
+        self.undo.push(set);
+        Some(label)
+    }
+
+    /// Runs one command as a transaction. On error, every change it made is rolled back.
+    fn run<T>(
+        &mut self,
+        label: &'static str,
+        f: impl FnOnce(&mut Txn) -> Result<T, EditError>,
+    ) -> Result<T, EditError> {
+        if self.read_only {
+            return Err(EditError::ReadOnly);
+        }
+        let now = self.clock.now();
+        let mut txn = Txn {
+            tree: &mut self.document.tree,
+            now,
+            ids: &mut self.ids,
+            changes: Vec::new(),
+        };
+        let result = f(&mut txn);
+        let changes = std::mem::take(&mut txn.changes);
+        match result {
+            Err(e) => {
+                for change in changes.iter().rev() {
+                    change.apply(&mut self.document.tree, false);
+                }
+                Err(e)
+            }
+            Ok(value) => {
+                if !changes.is_empty() {
+                    self.undo.push(ChangeSet {
+                        seq: self.next_seq,
+                        label,
+                        changes,
+                    });
+                    self.next_seq += 1;
+                    self.redo.clear();
+                    if self.undo.len() > MAX_UNDO {
+                        self.undo.remove(0);
+                    }
+                }
+                Ok(value)
+            }
+        }
+    }
+
+    fn require(&self, person: Id) -> Result<(), EditError> {
+        self.tree()
+            .person(person)
+            .map(|_| ())
+            .ok_or(EditError::NoSuchPerson)
+    }
+
+    // ---- People ---------------------------------------------------------------------------
+
+    /// Adds a person with no relatives (for example, the start of a new branch).
+    pub fn add_person(&mut self, gender: Option<Gender>) -> Result<Id, EditError> {
+        self.run("Add person", |t| Ok(t.new_person(gender)))
+    }
+
+    /// Replaces a person's details. Record metadata is managed by the editor.
+    pub fn update_person(&mut self, id: Id, person: Person) -> Result<(), EditError> {
+        self.require(id)?;
+        self.run("Edit person", |t| {
+            t.put(id, person);
+            Ok(())
+        })
+    }
+
+    /// Adds a new, unnamed relative of `of` and returns their id.
+    pub fn add_relative(
+        &mut self,
+        of: Id,
+        relative: Relative,
+        gender: Option<Gender>,
+    ) -> Result<Id, EditError> {
+        self.require(of)?;
+        match relative {
+            Relative::Parent => self.run("Add parent", |t| {
+                let primary = t
+                    .tree
+                    .parent_sets_of(of)
+                    .into_iter()
+                    .find(|(_, s)| s.rank == 1);
+                match primary.map(|(id, s)| (id, s.clone())) {
+                    Some((_, s)) if s.parents.len() >= 2 => Err(EditError::TooManyParents),
+                    Some((set_id, mut s)) => {
+                        let parent = t.new_person(gender);
+                        let other = s.parents.first().copied();
+                        s.parents = sorted([s.parents, vec![parent]].concat());
+                        t.put(set_id, s);
+                        // Two parents of the same child are partners unless the user says otherwise.
+                        if let Some(other) = other
+                            && t.tree.partnership_between(other, parent).is_none()
+                        {
+                            t.new_partnership(other, parent, true);
+                        }
+                        Ok(parent)
+                    }
+                    None => {
+                        let parent = t.new_person(gender);
+                        let rank = next_free_rank(t.tree, of).ok_or(EditError::BadRank)?;
+                        t.new_parent_set(of, vec![parent], ParentKind::Biological, rank);
+                        Ok(parent)
+                    }
+                }
+            }),
+            Relative::Partner { current } => self.run("Add partner", |t| {
+                let partner = t.new_person(gender);
+                t.new_partnership(of, partner, current);
+                Ok(partner)
+            }),
+            Relative::Child { with } => {
+                if let Some(w) = with {
+                    self.require(w)?;
+                    if w == of {
+                        return Err(EditError::SelfReference);
+                    }
+                }
+                self.run("Add child", |t| {
+                    let child = t.new_person(gender);
+                    let parents = [Some(of), with].into_iter().flatten().collect();
+                    t.new_parent_set(child, parents, ParentKind::Biological, 1);
+                    Ok(child)
+                })
+            }
+            Relative::Sibling => self.run("Add sibling", |t| {
+                let (_, primary) = t
+                    .tree
+                    .parent_sets_of(of)
+                    .into_iter()
+                    .find(|(_, s)| s.rank == 1)
+                    .ok_or(EditError::NoParents)?;
+                let (parents, kind) = (primary.parents.clone(), primary.kind());
+                let sibling = t.new_person(gender);
+                t.new_parent_set(sibling, parents, kind, 1);
+                Ok(sibling)
+            }),
+        }
+    }
+
+    /// Deletes a person, their partnerships and the parent sets they are the child of, and
+    /// removes them from parent sets where they are a parent.
+    pub fn delete_person(&mut self, id: Id) -> Result<(), EditError> {
+        self.require(id)?;
+        self.run("Delete person", |t| {
+            let partnerships: Vec<Id> =
+                t.tree.partnerships_of(id).iter().map(|(p, _)| *p).collect();
+            for p in partnerships {
+                t.delete::<Partnership>(p);
+            }
+            let own_sets: Vec<Id> = t.tree.parent_sets_of(id).iter().map(|(s, _)| *s).collect();
+            for set_id in own_sets {
+                t.delete::<ParentSet>(set_id);
+            }
+            let as_parent: Vec<(Id, ParentSet)> = t
+                .tree
+                .child_sets_of(id)
+                .into_iter()
+                .map(|(i, s)| (i, s.clone()))
+                .collect();
+            for (set_id, mut s) in as_parent {
+                s.parents.retain(|p| *p != id);
+                if s.parents.is_empty() {
+                    t.delete::<ParentSet>(set_id);
+                } else {
+                    t.put(set_id, s);
+                }
+            }
+            let attached: Vec<(Id, Media)> = t
+                .tree
+                .media
+                .iter()
+                .filter(|(_, m)| !m.meta.deleted && m.people.contains(&id))
+                .map(|(i, m)| (*i, m.clone()))
+                .collect();
+            for (media_id, mut m) in attached {
+                m.people.retain(|p| *p != id);
+                t.put(media_id, m);
+            }
+            let mut settings = t.tree.settings.clone();
+            if settings.default_focus == Some(id) {
+                settings.default_focus = None;
+            }
+            if settings.me == Some(id) {
+                settings.me = None;
+            }
+            t.settings(settings);
+            t.delete::<Person>(id);
+            Ok(())
+        })
+    }
+
+    // ---- Partnerships ---------------------------------------------------------------------
+
+    /// Makes two existing people partners ("Add partner already on tree").
+    pub fn link_partners(&mut self, a: Id, b: Id, current: bool) -> Result<Id, EditError> {
+        self.require(a)?;
+        self.require(b)?;
+        if a == b {
+            return Err(EditError::SelfReference);
+        }
+        if self.tree().partnership_between(a, b).is_some() {
+            return Err(EditError::AlreadyPartners);
+        }
+        self.run("Link partners", |t| Ok(t.new_partnership(a, b, current)))
+    }
+
+    pub fn update_partnership(&mut self, id: Id, mut p: Partnership) -> Result<(), EditError> {
+        let existing = self
+            .tree()
+            .partnerships
+            .get(&id)
+            .filter(|p| !p.meta.deleted)
+            .ok_or(EditError::NoSuchRecord)?;
+        p.people = existing.people.clone(); // who the partnership joins never changes
+        self.run("Edit partnership", |t| {
+            t.put(id, p);
+            Ok(())
+        })
+    }
+
+    pub fn delete_partnership(&mut self, id: Id) -> Result<(), EditError> {
+        self.run("Remove partnership", |t| {
+            t.delete::<Partnership>(id);
+            Ok(())
+        })
+    }
+
+    // ---- Parents --------------------------------------------------------------------------
+
+    /// Sets a child's parent set at `rank` (1 to 3) to these one or two parents; no parents
+    /// removes the set. This is the sidebar's "Set parents".
+    pub fn set_parents(
+        &mut self,
+        child: Id,
+        rank: u8,
+        parents: Vec<Id>,
+        kind: ParentKind,
+        kind_description: String,
+    ) -> Result<(), EditError> {
+        self.require(child)?;
+        if !(1..=3).contains(&rank) {
+            return Err(EditError::BadRank);
+        }
+        let parents = sorted(parents);
+        if parents.len() > 2 {
+            return Err(EditError::BadParentCount);
+        }
+        if parents.contains(&child) {
+            return Err(EditError::SelfReference);
+        }
+        for p in &parents {
+            self.require(*p)?;
+        }
+        let existing = self
+            .tree()
+            .parent_sets_of(child)
+            .into_iter()
+            .find(|(_, s)| s.rank == rank)
+            .map(|(id, s)| (id, s.clone()));
+        self.run("Set parents", |t| {
+            match (existing, parents.is_empty()) {
+                (Some((id, _)), true) => t.delete::<ParentSet>(id),
+                (None, true) => {}
+                (Some((id, mut s)), false) => {
+                    s.parents = parents;
+                    s.kind = (kind != ParentKind::Biological).then_some(kind);
+                    s.kind_description = kind_description;
+                    t.put(id, s);
+                }
+                (None, false) => {
+                    let id = t.new_parent_set(child, parents, kind, rank);
+                    let mut s = t.tree.parent_sets[&id].clone();
+                    s.kind_description = kind_description;
+                    t.put(id, s);
+                }
+            }
+            Ok(())
+        })
+    }
+
+    // ---- Tree-wide ------------------------------------------------------------------------
+
+    pub fn update_settings(&mut self, settings: Settings) -> Result<(), EditError> {
+        self.run("Change settings", |t| {
+            t.settings(settings);
+            Ok(())
+        })
+    }
+
+    /// Adds a custom field and returns its id.
+    pub fn add_field(&mut self, label: String) -> Result<Id, EditError> {
+        self.run("Add field", |t| {
+            let order = t
+                .tree
+                .fields
+                .values()
+                .filter(|f| !f.meta.deleted)
+                .filter_map(|f| f.order)
+                .fold(0.0, f64::max)
+                + 1.0;
+            let id = t.new_id();
+            t.put(
+                id,
+                CustomField {
+                    label,
+                    order: Some(order),
+                    ..CustomField::default()
+                },
+            );
+            Ok(id)
+        })
+    }
+
+    /// Deletes a custom field and every person's value for it.
+    pub fn delete_field(&mut self, id: Id) -> Result<(), EditError> {
+        self.run("Delete field", |t| {
+            let holders: Vec<(Id, Person)> = t
+                .tree
+                .people
+                .iter()
+                .filter(|(_, p)| p.custom.contains_key(&id))
+                .map(|(i, p)| (*i, p.clone()))
+                .collect();
+            for (pid, mut p) in holders {
+                p.custom.remove(&id);
+                t.put(pid, p);
+            }
+            t.delete::<CustomField>(id);
+            Ok(())
+        })
+    }
+}
+
+fn next_free_rank(tree: &Tree, child: Id) -> Option<u8> {
+    let used: Vec<u8> = tree
+        .parent_sets_of(child)
+        .iter()
+        .map(|(_, s)| s.rank)
+        .collect();
+    (1..=3).find(|r| !used.contains(r))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::validate::validate;
+
+    fn editor() -> (Editor, Id) {
+        Editor::new_tree(
+            "Test",
+            IdSource::Sequential(0),
+            Clock::Stepping(Timestamp::from_millis(1_700_000_000_000)),
+        )
+    }
+
+    #[test]
+    fn add_parents_makes_them_partners() {
+        let (mut e, me) = editor();
+        let mum = e
+            .add_relative(me, Relative::Parent, Some(Gender::Female))
+            .unwrap();
+        let dad = e
+            .add_relative(me, Relative::Parent, Some(Gender::Male))
+            .unwrap();
+        let sets = e.tree().parent_sets_of(me);
+        assert_eq!(sets.len(), 1);
+        assert_eq!(sets[0].1.parents, sorted(vec![mum, dad]));
+        assert_eq!(sets[0].1.rank, 1);
+        let (_, p) = e.tree().partnership_between(mum, dad).unwrap();
+        assert!(p.current);
+        assert_eq!(
+            e.add_relative(me, Relative::Parent, None),
+            Err(EditError::TooManyParents)
+        );
+        assert!(validate(e.tree()).is_empty());
+    }
+
+    #[test]
+    fn siblings_share_parents_and_kind() {
+        let (mut e, me) = editor();
+        assert_eq!(
+            e.add_relative(me, Relative::Sibling, None),
+            Err(EditError::NoParents)
+        );
+        assert!(!e.is_dirty(), "a failed command changes nothing");
+        let mum = e.add_relative(me, Relative::Parent, None).unwrap();
+        e.set_parents(me, 1, vec![mum], ParentKind::Adopted, String::new())
+            .unwrap();
+        let sib = e.add_relative(me, Relative::Sibling, None).unwrap();
+        let (_, s) = e.tree().parent_sets_of(sib)[0];
+        assert_eq!(s.parents, vec![mum]);
+        assert_eq!(s.kind(), ParentKind::Adopted);
+    }
+
+    #[test]
+    fn children_and_partners() {
+        let (mut e, me) = editor();
+        let wife = e
+            .add_relative(me, Relative::Partner { current: true }, None)
+            .unwrap();
+        let kid = e
+            .add_relative(me, Relative::Child { with: Some(wife) }, None)
+            .unwrap();
+        assert_eq!(
+            e.tree().parent_sets_of(kid)[0].1.parents,
+            sorted(vec![me, wife])
+        );
+        assert_eq!(
+            e.link_partners(me, wife, true),
+            Err(EditError::AlreadyPartners)
+        );
+        assert_eq!(
+            e.add_relative(me, Relative::Child { with: Some(me) }, None),
+            Err(EditError::SelfReference)
+        );
+    }
+
+    #[test]
+    fn undo_redo_restores_exactly() {
+        let (mut e, me) = editor();
+        let start = e.tree().clone();
+        let mum = e.add_relative(me, Relative::Parent, None).unwrap();
+        let mut p = e.tree().people[&mum].clone();
+        p.name.given = "Ann".into();
+        e.update_person(mum, p).unwrap();
+        let edited = e.tree().clone();
+        e.delete_person(mum).unwrap();
+        assert!(e.tree().person(mum).is_none());
+        assert!(e.tree().parent_sets_of(me).is_empty());
+
+        assert_eq!(e.undo(), Some("Delete person"));
+        assert_eq!(e.tree(), &edited);
+        e.undo();
+        e.undo();
+        assert_eq!(e.tree(), &start);
+        assert_eq!(e.undo(), None);
+        e.redo();
+        e.redo();
+        assert_eq!(e.tree(), &edited);
+        assert_eq!(e.redo_label(), Some("Delete person"));
+    }
+
+    #[test]
+    fn modified_stamps_and_created_kept() {
+        let (mut e, me) = editor();
+        let created = e.tree().people[&me].meta.created;
+        let mut p = e.tree().people[&me].clone();
+        p.name.given = "Me".into();
+        p.meta = Meta::default(); // the editor ignores whatever the caller put here
+        e.update_person(me, p).unwrap();
+        let meta = &e.tree().people[&me].meta;
+        assert_eq!(meta.created, created);
+        assert!(meta.modified > created);
+    }
+
+    #[test]
+    fn unchanged_update_is_not_an_edit() {
+        let (mut e, me) = editor();
+        let p = e.tree().people[&me].clone();
+        e.update_person(me, p).unwrap();
+        assert!(!e.is_dirty());
+        assert_eq!(e.undo_label(), None);
+    }
+
+    #[test]
+    fn dirty_tracking() {
+        let (mut e, me) = editor();
+        e.add_relative(me, Relative::Parent, None).unwrap();
+        assert!(e.is_dirty());
+        e.mark_saved();
+        assert!(!e.is_dirty());
+        e.undo();
+        assert!(e.is_dirty());
+        e.redo();
+        assert!(!e.is_dirty());
+    }
+
+    #[test]
+    fn delete_person_cleans_up() {
+        let (mut e, me) = editor();
+        let wife = e
+            .add_relative(me, Relative::Partner { current: true }, None)
+            .unwrap();
+        let kid = e
+            .add_relative(me, Relative::Child { with: Some(wife) }, None)
+            .unwrap();
+        e.delete_person(me).unwrap();
+        assert!(e.tree().partnerships_of(wife).is_empty());
+        assert_eq!(e.tree().parent_sets_of(kid)[0].1.parents, vec![wife]);
+        assert_eq!(e.tree().settings.me, None);
+        assert!(validate(e.tree()).is_empty(), "{:?}", validate(e.tree()));
+    }
+
+    #[test]
+    fn set_parents_ranks() {
+        let (mut e, me) = editor();
+        let a = e.add_person(None).unwrap();
+        let b = e.add_person(None).unwrap();
+        e.set_parents(me, 2, vec![a, b], ParentKind::Step, String::new())
+            .unwrap();
+        e.set_parents(me, 1, vec![a], ParentKind::Biological, String::new())
+            .unwrap();
+        assert_eq!(e.tree().parent_sets_of(me).len(), 2);
+        assert_eq!(
+            e.set_parents(me, 4, vec![a], ParentKind::Step, String::new()),
+            Err(EditError::BadRank)
+        );
+        e.set_parents(me, 2, vec![], ParentKind::Step, String::new())
+            .unwrap();
+        assert_eq!(e.tree().parent_sets_of(me).len(), 1);
+        assert!(validate(e.tree()).is_empty());
+    }
+
+    #[test]
+    fn custom_fields() {
+        let (mut e, me) = editor();
+        let f = e.add_field("Nationality".into()).unwrap();
+        let mut p = e.tree().people[&me].clone();
+        p.custom.insert(f, "Australian".into());
+        e.update_person(me, p).unwrap();
+        e.delete_field(f).unwrap();
+        assert!(e.tree().people[&me].custom.is_empty());
+        assert!(validate(e.tree()).is_empty());
+    }
+}

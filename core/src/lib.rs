@@ -4,6 +4,21 @@
 //! engine, the tree layout and import/export live here. The desktop (GTK4) and Android
 //! (Compose, via UniFFI) apps only draw what this crate computes. See `docs/`.
 
+pub mod date;
+pub mod edit;
+pub mod file;
+pub mod import;
+pub mod layout;
+pub mod model;
+pub mod relationship;
+pub mod svg;
+pub mod validate;
+
+pub use date::{DatePoint, FuzzyDate};
+pub use edit::{EditError, Editor, Relative};
+pub use file::{Document, FileError, Opened};
+pub use model::{Id, Tree};
+
 /// The `format` value at the top of every `tree.json`.
 pub const FORMAT_NAME: &str = "bloodline";
 
@@ -12,15 +27,3 @@ pub const FORMAT_VERSION: u32 = 1;
 
 /// The contents of the `mimetype` entry stored first in every `.bloodline` zip.
 pub const MIME_TYPE: &str = "application/vnd.bloodline+zip";
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn format_constants() {
-        assert_eq!(FORMAT_NAME, "bloodline");
-        assert_eq!(FORMAT_VERSION, 1);
-        assert!(MIME_TYPE.ends_with("+zip"));
-    }
-}
