@@ -10,15 +10,29 @@
     in {
       packages.${system} = rec {
         desktop = pkgs.rustPlatform.buildRustPackage {
-          pname = "bloodline-desktop";
-          version = "0.0.0";
+          pname = "bloodline";
+          version = (pkgs.lib.importTOML ./Cargo.toml).workspace.package.version;
           src = pkgs.lib.cleanSource ./.;
           cargoLock.lockFile = ./Cargo.lock;
-          cargoBuildFlags = [ "-p" "bloodline-desktop" ];
+          # The desktop app and the `bloodline` command-line tool.
+          cargoBuildFlags = [ "-p" "bloodline-desktop" "-p" "bloodline-cli" ];
           doCheck = false; # tests run in CI through the dev shell
           nativeBuildInputs = with pkgs; [ pkg-config wrapGAppsHook4 ];
           buildInputs = with pkgs; [ gtk4 libadwaita ];
-          meta.mainProgram = "bloodline-desktop";
+          postInstall = ''
+            id=io.github.michaelmassoni.Bloodline
+            install -Dm644 desktop/data/$id.desktop $out/share/applications/$id.desktop
+            install -Dm644 desktop/data/$id.metainfo.xml $out/share/metainfo/$id.metainfo.xml
+            install -Dm644 desktop/data/$id.mime.xml $out/share/mime/packages/$id.xml
+            cp -r desktop/data/icons $out/share/icons
+          '';
+          meta = {
+            description = "A family tree kept in a file you own";
+            homepage = "https://github.com/michaelmassoni/bloodline";
+            license = pkgs.lib.licenses.gpl3Plus;
+            platforms = pkgs.lib.platforms.linux;
+            mainProgram = "bloodline-desktop";
+          };
         };
         default = desktop;
       };

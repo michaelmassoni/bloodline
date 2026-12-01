@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <!-- Bloodline app icon: a couple joined above their three children, on a deep-red card. -->
+  <defs>
+    <linearGradient id="card" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#e01b24"/>
+      <stop offset="1" stop-color="#c01c28"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="16" width="112" height="104" rx="18" fill="#7a1220"/>
+  <rect x="8" y="12" width="112" height="102" rx="18" fill="url(#card)"/>
+  <g fill="none" stroke="#fff3f3" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M52 39 H76"/>
+    <path d="M64 39 V62"/>
+    <path d="M32 62 H96"/>
+    <path d="M32 62 V74 M64 62 V74 M96 62 V74"/>
+  </g>
+  <rect x="22" y="27" width="30" height="24" rx="7" fill="#dfeaf8"/>
+  <rect x="76" y="27" width="30" height="24" rx="7" fill="#fbe3ec"/>
+  <rect x="17" y="74" width="30" height="24" rx="7" fill="#fbe3ec"/>
+  <rect x="49" y="74" width="30" height="24" rx="7" fill="#ffffff"/>
+  <rect x="81" y="74" width="30" height="24" rx="7" fill="#dfeaf8"/>
+  <rect x="49" y="74" width="30" height="24" rx="7" fill="none" stroke="#7a1220" stroke-width="3"/>
+</svg>

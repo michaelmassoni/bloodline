@@ -19,6 +19,7 @@ fn main() -> glib::ExitCode {
     if std::env::var_os("BLOODLINE_SCREENSHOT").is_some() {
         flags |= gio::ApplicationFlags::NON_UNIQUE;
     }
+    gtk::Window::set_default_icon_name(APP_ID);
     let app = adw::Application::builder()
         .application_id(APP_ID)
         .flags(flags)
@@ -30,7 +31,7 @@ fn main() -> glib::ExitCode {
     about.connect_activate(|_, _| {
         let dialog = adw::AboutDialog::builder()
             .application_name("Bloodline")
-            .application_icon("system-users-symbolic")
+            .application_icon(APP_ID)
             .version(env!("CARGO_PKG_VERSION"))
             .license_type(gtk::License::Gpl30)
             .website("https://github.com/michaelmassoni/bloodline")

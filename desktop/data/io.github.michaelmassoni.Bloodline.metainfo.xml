@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.michaelmassoni.Bloodline</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>Bloodline</name>
+  <summary>Keep your family tree in a file you own</summary>
+  <developer id="io.github.michaelmassoni">
+    <name>Michael Massoni</name>
+  </developer>
+  <description>
+    <p>
+      Bloodline is a simple family tree. The tree is on one side and the selected person's
+      details on the other; click anyone and the tree redraws from their point of view, with
+      relationship labels such as "great-aunt" or "second cousin once removed".
+    </p>
+    <p>
+      Your tree is a single file with no account and no server. Keep it wherever you like and
+      sync it with your own cloud.
+    </p>
+    <ul>
+      <li>Import from Family Echo or GEDCOM, export GEDCOM, PDF, PNG and SVG</li>
+      <li>Photos, partnerships, adoption, step and foster families</li>
+      <li>Print the tree on one page or across several</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">io.github.michaelmassoni.Bloodline.desktop</launchable>
+  <provides>
+    <binary>bloodline-desktop</binary>
+    <mediatype>application/vnd.bloodline+zip</mediatype>
+  </provides>
+  <url type="homepage">https://github.com/michaelmassoni/bloodline</url>
+  <url type="bugtracker">https://github.com/michaelmassoni/bloodline/issues</url>
+  <content_rating type="oars-1.1"/>
+  <requires>
+    <display_length compare="ge">360</display_length>
+  </requires>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+    <control>touch</control>
+  </supports>
+  <branding>
+    <color type="primary" scheme_preference="light">#f6c3c7</color>
+    <color type="primary" scheme_preference="dark">#7a1220</color>
+  </branding>
+  <releases>
+    <release version="0.1.0" date="2026-12-01" type="development">
+      <description>
+        <p>First test build: editing, photos, Family Echo and GEDCOM import, GEDCOM export,
+        printing and PDF export.</p>
+      </description>
+    </release>
+  </releases>
+</component>
