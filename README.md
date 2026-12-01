@@ -11,12 +11,15 @@ family's data stays in a file you own.
 - **Open:** it imports Family Echo (FamilyScript) and GEDCOM files, and exports GEDCOM, SVG, PNG
   and PDF.
 
-**Status:** early development. Nothing is usable yet; see `docs/decisions.md` for the plan.
+**Status:** early development. The Linux desktop app can open, edit and save trees and import
+from Family Echo; Android comes later. See `docs/decisions.md`.
 
 ## Building
 
 ```sh
-nix develop -c cargo test --workspace
+nix run .#desktop                          # the Linux app
+nix develop -c cargo test --workspace      # tests
+nix develop -c cargo run -p bloodline-cli -- --help
 ```
 
 ## Licence

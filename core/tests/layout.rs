@@ -231,3 +231,19 @@ fn random_trees_hold_the_properties() {
         }
     }
 }
+
+#[test]
+fn labels_stay_relative_to_me() {
+    let f = fixture();
+    let l = layout(
+        f.e.tree(),
+        f.id("Al"),
+        &LayoutOptions {
+            show_labels: true,
+            ..LayoutOptions::default()
+        },
+    );
+    assert_eq!(find(&l, f.id("Al")).label, "grandfather");
+    assert_eq!(find(&l, f.id("Me")).label, "you");
+    assert_eq!(find(&l, f.id("Don")).label, "father");
+}

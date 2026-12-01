@@ -358,17 +358,12 @@ impl Builder<'_> {
         let partners = self.partners_of(person);
         let mut right = BOX_WIDTH + PARTNER_GAP;
         let mut left = -(BOX_WIDTH + PARTNER_GAP);
-        let mut slots: Vec<(Option<usize>, Option<Id>, f64)> = Vec::new(); // (box, partner, x)
+        // Each slot is a family whose children hang below: (parent boxes, parents, x).
+        let mut slots: Vec<(Vec<usize>, Vec<Id>, f64)> = Vec::new();
+        let step = BOX_WIDTH + PARTNER_GAP;
         for (i, (partner, current)) in partners.iter().enumerate() {
-            let x = if i % 2 == 0 {
-                let x = right;
-                right += BOX_WIDTH + PARTNER_GAP;
-                x
-            } else {
-                let x = left;
-                left -= BOX_WIDTH + PARTNER_GAP;
-                x
-            };
+            let on_right = i % 2 == 0;
+            let x = if on_right { right } else { left };
             let prole = self.claim(*partner, Role::Partner);
             let idx = block.push(*partner, x, row, prole);
             block.rels.push(Rel::Couple {
@@ -376,9 +371,38 @@ impl Builder<'_> {
                 b: idx,
                 current: *current,
             });
-            slots.push((Some(idx), Some(*partner), x));
+            slots.push((vec![me, idx], vec![person, *partner], x));
+            let mut cursor = x;
+            // For the focus person, their partners' other families too (step-children), so
+            // nobody close disappears from view.
+            if role == Role::Focus && prole != Role::Ghost && depth > 0 {
+                for (other, other_current) in self.partners_of(*partner) {
+                    if other == person {
+                        continue;
+                    }
+                    cursor += if on_right { step } else { -step };
+                    let orole = self.claim(other, Role::Partner);
+                    let oidx = block.push(other, cursor, row, orole);
+                    block.rels.push(Rel::Couple {
+                        a: idx,
+                        b: oidx,
+                        current: other_current,
+                    });
+                    slots.push((vec![idx, oidx], vec![*partner, other], (x + cursor) / 2.0));
+                }
+                slots.push((
+                    vec![idx],
+                    vec![*partner],
+                    x + if on_right { 0.1 } else { -0.1 },
+                ));
+            }
+            if on_right {
+                right = cursor + step;
+            } else {
+                left = cursor - step;
+            }
         }
-        slots.push((None, None, 0.0)); // children with no known co-parent
+        slots.push((vec![me], vec![person], 0.0)); // children with no known co-parent
 
         if depth == 0 {
             return (block, me);
@@ -387,8 +411,7 @@ impl Builder<'_> {
         slots.sort_by(|a, b| a.2.total_cmp(&b.2));
         let mut kids_block = Block::default();
         let mut families = Vec::new();
-        for (pidx, partner, _) in slots {
-            let parents: Vec<Id> = [Some(person), partner].into_iter().flatten().collect();
+        for (pidx, parents, _) in slots {
             let kids = self.children_of(&parents);
             let mut heads = Vec::new();
             for (kid, kinship) in kids {
@@ -413,7 +436,7 @@ impl Builder<'_> {
         let offset = block.absorb(kids_block);
         for (pidx, heads) in families {
             block.rels.push(Rel::Family {
-                parents: [Some(me), pidx].into_iter().flatten().collect(),
+                parents: pidx,
                 children: heads.into_iter().map(|(h, k)| (h + offset, k)).collect(),
             });
         }
@@ -701,7 +724,10 @@ fn finish(tree: &Tree, focus: Id, opts: &LayoutOptions, block: Block) -> Layout 
     let min_x = block.contour.values().map(|c| c.0).fold(f64::MAX, f64::min);
     let min_row = block.contour.keys().next().copied().unwrap_or(0);
     let row_y = |row: i32| f64::from(row - min_row) * (height + GENERATION_GAP);
-    let relations = opts.show_labels.then(|| Relations::new(tree, focus));
+    // Labels describe everyone from the tree's point of view ("me", else the starting person),
+    // whoever is focused.
+    let viewer = tree.perspective().unwrap_or(focus);
+    let relations = opts.show_labels.then(|| Relations::new(tree, viewer));
 
     let boxes: Vec<PersonBox> = block
         .boxes
@@ -744,6 +770,8 @@ fn finish(tree: &Tree, focus: Id, opts: &LayoutOptions, block: Block) -> Layout 
         .collect();
 
     let mut lines = Vec::new();
+    // Horizontal rails already drawn, as (y, left, right), so overlapping ones can be staggered.
+    let mut rails: Vec<(f64, f64, f64)> = Vec::new();
     let mid_y = |b: &PersonBox| b.y + b.height / 2.0;
     for rel in &block.rels {
         match rel {
@@ -788,7 +816,7 @@ fn finish(tree: &Tree, focus: Id, opts: &LayoutOptions, block: Block) -> Layout 
                     .iter()
                     .map(|(c, _)| boxes[*c].y)
                     .fold(f64::MAX, f64::min);
-                let rail = child_top - GENERATION_GAP / 2.0;
+                let base = child_top - GENERATION_GAP / 2.0;
                 for (kind, group) in [(LineKind::Child, true), (LineKind::ChildOther, false)] {
                     let xs: Vec<f64> = children
                         .iter()
@@ -800,6 +828,16 @@ fn finish(tree: &Tree, focus: Id, opts: &LayoutOptions, block: Block) -> Layout 
                     }
                     let lo = xs.iter().copied().fold(ax, f64::min);
                     let hi = xs.iter().copied().fold(ax, f64::max);
+                    let rail = [0.0, -8.0, 8.0, -16.0, 16.0]
+                        .iter()
+                        .map(|d| base + d)
+                        .find(|y| {
+                            !rails.iter().any(|(ry, rl, rh)| {
+                                (ry - y).abs() < 0.5 && lo < rh + 4.0 && hi > rl - 4.0
+                            })
+                        })
+                        .unwrap_or(base);
+                    rails.push((rail, lo, hi));
                     lines.push(Connector {
                         kind,
                         points: vec![(ax, ay), (ax, rail)],

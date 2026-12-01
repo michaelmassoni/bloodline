@@ -587,6 +587,15 @@ impl Tree {
         self.people.get(&id).filter(|p| !p.is_deleted())
     }
 
+    /// Whose point of view relationship labels are worded from: "me" if set, otherwise the
+    /// starting person. See `docs/relationships.md`.
+    pub fn perspective(&self) -> Option<Id> {
+        [self.settings.me, self.settings.default_focus]
+            .into_iter()
+            .flatten()
+            .find(|id| self.person(*id).is_some())
+    }
+
     /// Live parent sets of a child, by rank.
     pub fn parent_sets_of(&self, child: Id) -> Vec<(Id, &ParentSet)> {
         let mut sets: Vec<_> = self
