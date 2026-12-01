@@ -45,6 +45,14 @@
     <color type="primary" scheme_preference="dark">#7a1220</color>
   </branding>
   <releases>
+    <release version="1.0.1" date="2026-12-01" type="stable">
+      <description>
+        <ul>
+          <li>Deceased people are greyed out in the tree, as in Family Echo</li>
+          <li>Lines from parents to children are straight, without small kinks</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.0.0" date="2026-12-01" type="stable">
       <description>
         <p>First stable release of the Linux app.</p>
