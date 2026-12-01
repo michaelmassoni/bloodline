@@ -1990,6 +1990,12 @@ impl Ui {
                     .set_selected(arg.parse().unwrap_or(0)),
                 "surnamefirst" => self.display.surname_first.set_active(true),
                 "nicknames" => self.display.nicknames.set_active(true),
+                // Words labels from the focused person's point of view ("This Is Me").
+                "me" => {
+                    if let Some(id) = self.focus() {
+                        self.edit_settings(|s| s.me = Some(id));
+                    }
+                }
                 "undo" => self.undo_redo(true),
                 "redo" => self.undo_redo(false),
                 "light" => {
