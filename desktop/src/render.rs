@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use bloodline_core::layout::{Layout, LineKind, PHOTO_SIZE, PHOTO_SPACE, PersonBox, Role};
+use bloodline_core::layout::{Layout, PHOTO_SIZE, PHOTO_SPACE, PersonBox, Role};
 use bloodline_core::{Document, Id};
 use gtk::prelude::*;
 use gtk::{gdk, glib, pango};
@@ -91,16 +91,11 @@ fn rounded(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
 pub fn draw(cr: &cairo::Context, layout: &Layout, photos: &HashMap<Id, cairo::ImageSurface>) {
     let set = |c: Rgb| cr.set_source_rgb(c.0, c.1, c.2);
     for line in &layout.lines {
-        let (dash, width, colour): (&[f64], f64, u32) = match line.kind {
-            LineKind::Partner => (&[], 2.0, 0x555555),
-            LineKind::ExPartner => (&[6.0, 4.0], 2.0, 0x888888),
-            LineKind::Child => (&[], 1.5, 0x555555),
-            LineKind::ChildOther => (&[4.0, 3.0], 1.5, 0x555555),
-            LineKind::GhostLink => (&[2.0, 4.0], 1.0, 0xaaaaaa),
-        };
-        set(rgb(colour));
-        cr.set_line_width(width);
-        cr.set_dash(dash, 0.0);
+        let st = line.kind.stroke();
+        let (r, g, b) = rgb(0x555555);
+        cr.set_source_rgba(r, g, b, st.opacity);
+        cr.set_line_width(st.width);
+        cr.set_dash(st.dash, 0.0);
         for (i, (x, y)) in line.points.iter().enumerate() {
             if i == 0 {
                 cr.move_to(*x, *y);

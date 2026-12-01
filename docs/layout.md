@@ -19,7 +19,8 @@ Layout {
 ```
 
 - **Units** are abstract points. Boxes are fixed size: 160 × 72, or 160 × 88 with labels shown.
-  Gaps: 16 between siblings, 8 between partners, 56 between generations.
+  Gaps: 16 between siblings, 24 between partners (so the partner line is clearly visible), 56
+  between generations.
 - **Fixed-size boxes** keep the layout independent of fonts. Each app draws, top to bottom:
   - two name lines (ellipsised), worded by the core as described below,
   - years ("1931–2008", "b. 1990", "d. 1931"),
@@ -27,7 +28,10 @@ Layout {
 - `role` is one of `focus`, `ancestor`, `descendant`, `partner`, `collateral` or `ghost`, so
   the apps can style boxes (the focus box is emphasised).
 - Connector `kind` is one of `partner`, `exPartner`, `child` (kinship link), `childOther`
-  (step, foster, and so on: dashed) or `ghostLink`.
+  (step, foster, and so on) or `ghostLink`. The core also says how each is drawn
+  (`LineKind::stroke`: width, dash, opacity of the app's line colour), as in Family Echo:
+  couples get a heavy line (3), solid while together and dashed once parted; parents and
+  children a light one (1.5), dashed for non-kinship links; ghost links a faint dotted one.
 
 ### Names and colours
 
@@ -103,7 +107,10 @@ The tree is laid out in two halves that share F's row.
    polylines: partner bars at mid-box height, child lines dropping from the bar's midpoint to a
    sibling rail, then down to each child. A child whose centre is within 12 of the drop is
    joined straight down from the drop (still inside their box), so a few units of offset never
-   shows as a kink or as two lines side by side. In the up half the gap between the two parents
+   shows as a kink or as two lines side by side. Rails are placed widest first, each at whichever
+   of five heights (halfway between the rows, or 8 or 16 above or below) crosses, overlaps or
+   nearly meets the fewest child lines already placed, so a family whose rail runs past a
+   neighbouring family's drop sits below it rather than across it. In the up half the gap between the two parents
    is the partner gap, not the sibling gap, so the drop sits over the child.
 
 **Ordering is fully deterministic:**
