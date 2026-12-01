@@ -11,10 +11,12 @@ pub mod gedcom;
 pub mod import;
 pub mod index;
 pub mod layout;
+pub mod merge;
 pub mod model;
 pub mod photo;
 pub mod relationship;
 pub mod svg;
+pub mod sync;
 pub mod validate;
 
 pub use date::{DatePoint, FuzzyDate};

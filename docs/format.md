@@ -282,8 +282,10 @@ Sync services resolve simultaneous edits by keeping both copies, for example
 `Family.sync-conflict-20261201-123456-ABC1234.bloodline` (Syncthing) or
 `Family (conflicted copy 2026-12-01).bloodline` (Nextcloud, OpenCloud). Bloodline merges them back.
 
-- **Base:** each app keeps, privately, the last version of `tree.json` it loaded or saved for each
-  tree `id`. That copy is the common ancestor, which makes the merge a three-way merge.
+- **Base:** each app keeps, privately, the last few (5) versions of `tree.json` it loaded or saved
+  for each tree `id`. The newest is the common ancestor for changes found on disk, which makes
+  the merge a three-way merge. For a conflict copy, the base is the newest kept version that is
+  neither side (a conflict copy is often this device's own last save).
 - **Per record:** a record changed on only one side takes that side. A record added on either side
   is kept. A record deleted on one side and unchanged on the other is deleted.
 - **Per field:** when both sides changed the same record, fields changed on only one side are
@@ -296,6 +298,13 @@ Sync services resolve simultaneous edits by keeping both copies, for example
   rather than silently "repaired": unique parent-set ranks, at most three sets per child, and
   references to records that exist.
 - After a successful merge the conflict copy is moved to the backup directory, never deleted.
+- **When merging happens (desktop):** the app watches the open file. When another device's save
+  arrives it is merged in at once (no unsaved edits: the tree simply updates). Saving always
+  merges first if the file changed since it was read, so a save never overwrites another
+  device's changes. Conflicting fields wait for the user, who may postpone; the file is then not
+  saved until they are reviewed. Conflict copies beside the file are offered in a banner.
+- **Backups:** before each save the previous file is copied to the app's backup folder; the
+  newest 10 per tree are kept (menu: Show Backups). Code: `core/src/merge.rs`, `core/src/sync.rs`.
 
 ## Versioning
 
