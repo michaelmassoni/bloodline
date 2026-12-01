@@ -1,0 +1,4 @@
+[bindings.kotlin]
+package_name = "io.github.michaelmassoni.bloodline.core"
+cdylib_name = "bloodline_ffi"
+android = true
