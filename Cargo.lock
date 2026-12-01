@@ -194,7 +194,7 @@ dependencies = [
 
 [[package]]
 name = "bloodline-ffi"
-version = "1.0.0"
+version = "1.0.2"
 dependencies = [
  "bloodline-core",
  "thiserror",
