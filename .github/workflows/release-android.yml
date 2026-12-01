@@ -19,6 +19,12 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+      # The Nix Android SDK, NDK and Rust targets do not fit beside the runner's preinstalled
+      # toolchains, so drop the ones we never use.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache /opt/microsoft /usr/share/swift
+          df -h /
       - uses: cachix/install-nix-action@v31
 
       - name: Check the tag
