@@ -12,6 +12,9 @@ use crate::relationship::Relations;
 pub const BOX_WIDTH: f64 = 160.0;
 pub const BOX_HEIGHT: f64 = 72.0;
 pub const BOX_HEIGHT_WITH_LABEL: f64 = 88.0;
+/// Extra height for the round photo at the top of each box when photos are shown.
+pub const PHOTO_SPACE: f64 = 60.0;
+pub const PHOTO_SIZE: f64 = 52.0;
 pub const SIBLING_GAP: f64 = 16.0;
 pub const PARTNER_GAP: f64 = 8.0;
 pub const GENERATION_GAP: f64 = 56.0;
@@ -22,6 +25,7 @@ pub struct LayoutOptions {
     pub children: u8,
     pub others: u8,
     pub show_labels: bool,
+    pub show_photos: bool,
 }
 
 impl Default for LayoutOptions {
@@ -31,6 +35,7 @@ impl Default for LayoutOptions {
             children: 3,
             others: 1,
             show_labels: false,
+            show_photos: false,
         }
     }
 }
@@ -63,6 +68,8 @@ pub struct PersonBox {
     pub gender: Option<Gender>,
     pub deceased: bool,
     pub colour: String,
+    /// The media id of the person's profile photo, when photos are shown.
+    pub photo: Option<Id>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,6 +95,8 @@ pub struct Layout {
     pub lines: Vec<Connector>,
     pub width: f64,
     pub height: f64,
+    /// Whether boxes have room for a photo at the top (see [`PHOTO_SPACE`]).
+    pub show_photos: bool,
 }
 
 impl Layout {
@@ -720,7 +729,7 @@ fn finish(tree: &Tree, focus: Id, opts: &LayoutOptions, block: Block) -> Layout 
         BOX_HEIGHT_WITH_LABEL
     } else {
         BOX_HEIGHT
-    };
+    } + if opts.show_photos { PHOTO_SPACE } else { 0.0 };
     let min_x = block.contour.values().map(|c| c.0).fold(f64::MAX, f64::min);
     let min_row = block.contour.keys().next().copied().unwrap_or(0);
     let row_y = |row: i32| f64::from(row - min_row) * (height + GENERATION_GAP);
@@ -765,6 +774,7 @@ fn finish(tree: &Tree, focus: Id, opts: &LayoutOptions, block: Block) -> Layout 
                 gender: p.and_then(|p| p.gender),
                 deceased: p.is_some_and(Person::is_deceased),
                 colour: p.map(|p| p.colour.clone()).unwrap_or_default(),
+                photo: p.and_then(|p| p.photo).filter(|_| opts.show_photos),
             }
         })
         .collect();
@@ -906,6 +916,7 @@ fn finish(tree: &Tree, focus: Id, opts: &LayoutOptions, block: Block) -> Layout 
         lines,
         width,
         height: height_total,
+        show_photos: opts.show_photos,
     }
 }
 

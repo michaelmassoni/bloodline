@@ -1,6 +1,7 @@
 //! Bloodline for the Linux desktop.
 
 mod canvas;
+mod render;
 mod sidebar;
 mod window;
 
@@ -13,9 +14,14 @@ use gtk::{gio, glib};
 const APP_ID: &str = "io.github.michaelmassoni.Bloodline";
 
 fn main() -> glib::ExitCode {
+    // Automated checks run as a separate instance, so they never touch a window in use.
+    let mut flags = gio::ApplicationFlags::HANDLES_OPEN;
+    if std::env::var_os("BLOODLINE_SCREENSHOT").is_some() {
+        flags |= gio::ApplicationFlags::NON_UNIQUE;
+    }
     let app = adw::Application::builder()
         .application_id(APP_ID)
-        .flags(gio::ApplicationFlags::HANDLES_OPEN)
+        .flags(flags)
         .build();
     // One window per process; files opened later go to it.
     let ui: Rc<RefCell<Option<Rc<window::Ui>>>> = Rc::default();

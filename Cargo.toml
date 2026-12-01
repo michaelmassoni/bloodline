@@ -14,3 +14,7 @@ unsafe_code = "forbid"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
+
+# Optimise dependencies even in debug builds: image decoding and GTK are slow unoptimised.
+[profile.dev.package."*"]
+opt-level = 2

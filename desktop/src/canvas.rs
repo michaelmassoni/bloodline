@@ -13,7 +13,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 use adw::subclass::prelude::*;
 use bloodline_core::Id;
-use bloodline_core::layout::{Layout, LineKind, PersonBox, Role};
+use bloodline_core::layout::{Layout, LineKind, PHOTO_SIZE, PHOTO_SPACE, PersonBox, Role};
 use bloodline_core::model::Gender;
 use gtk::{gdk, glib, graphene, gsk, pango};
 
@@ -41,6 +41,8 @@ pub struct State {
     pinch_start: f64,
     pointer: (f64, f64),
     on_select: Option<Rc<dyn Fn(Id)>>,
+    /// Decoded profile photos, by media id (media files never change once stored).
+    photos: HashMap<Id, gdk::Texture>,
     /// The tree drawn in world coordinates; `None` when it must be rebuilt.
     cache: Option<gsk::RenderNode>,
 }
@@ -142,6 +144,33 @@ impl Canvas {
 
     fn state(&self) -> std::cell::RefMut<'_, State> {
         self.area.imp().state.borrow_mut()
+    }
+
+    /// Decodes any profile photos the document has that aren't cached yet.
+    pub fn sync_photos(&self, document: &bloodline_core::Document) {
+        let mut s = self.state();
+        let mut changed = false;
+        for p in document.tree.living_people().map(|(_, p)| p) {
+            let Some(mid) = p.photo else { continue };
+            if s.photos.contains_key(&mid) {
+                continue;
+            }
+            let Some(bytes) = document
+                .tree
+                .media
+                .get(&mid)
+                .and_then(|m| document.media.get(&m.file))
+            else {
+                continue;
+            };
+            if let Ok(t) = gdk::Texture::from_bytes(&glib::Bytes::from(bytes)) {
+                s.photos.insert(mid, t);
+                changed = true;
+            }
+        }
+        if changed {
+            s.cache = None;
+        }
     }
 
     pub fn on_select(&self, f: impl Fn(Id) + 'static) {
@@ -528,6 +557,10 @@ fn build_tree(s: &State, widget: &TreeCanvas, dark: bool) -> Option<gsk::RenderN
             p.text
         };
         let mut ty = y + 8.0;
+        if s.layout.show_photos {
+            draw_photo(&snap, widget, s, b, x, y, alpha, dark, &name_font);
+            ty += PHOTO_SPACE;
+        }
         for (t, f, size, colour) in [
             (&b.given, &name_font, 13.5, text),
             (&b.surname, &name_font, 13.5, text),
@@ -554,4 +587,63 @@ fn build_tree(s: &State, widget: &TreeCanvas, dark: bool) -> Option<gsk::RenderN
         }
     }
     snap.to_node()
+}
+
+/// The round photo at the top of a box, or the person's initials when there is none.
+#[allow(clippy::too_many_arguments)]
+fn draw_photo(
+    snap: &gtk::Snapshot,
+    widget: &TreeCanvas,
+    s: &State,
+    b: &PersonBox,
+    x: f64,
+    y: f64,
+    alpha: f64,
+    dark: bool,
+    font: &pango::FontDescription,
+) {
+    let size = PHOTO_SIZE as f32;
+    let (left, top) = ((x + (b.width - PHOTO_SIZE) / 2.0) as f32, (y + 8.0) as f32);
+    let circle = graphene::Rect::new(left, top, size, size);
+    let rounded = gsk::RoundedRect::from_rect(circle, size / 2.0);
+    match b.photo.and_then(|m| s.photos.get(&m)) {
+        Some(texture) => {
+            // Cover the circle, cropping the longer side.
+            let (tw, th) = (texture.width() as f32, texture.height() as f32);
+            let scale = (size / tw).max(size / th);
+            let (w, h) = (tw * scale, th * scale);
+            let rect = graphene::Rect::new(left + (size - w) / 2.0, top + (size - h) / 2.0, w, h);
+            snap.push_opacity(alpha);
+            snap.push_rounded_clip(&rounded);
+            snap.append_texture(texture, &rect);
+            snap.pop();
+            snap.pop();
+        }
+        None => {
+            let builder = gsk::PathBuilder::new();
+            builder.add_rounded_rect(&rounded);
+            let fill = rgb(0xffffff);
+            let a = if dark { 0.12 } else { 0.6 };
+            snap.append_fill(
+                &builder.to_path(),
+                gsk::FillRule::Winding,
+                &with_alpha(&fill, a * alpha),
+            );
+            let text = bloodline_core::svg::initials(b);
+            if !text.is_empty() {
+                let layout = widget.create_pango_layout(Some(&text));
+                let mut f = font.clone();
+                f.set_absolute_size(18.0 * f64::from(pango::SCALE));
+                layout.set_font_description(Some(&f));
+                layout.set_width((PHOTO_SIZE * f64::from(pango::SCALE)) as i32);
+                layout.set_alignment(pango::Alignment::Center);
+                let (_, h) = layout.pixel_size();
+                snap.save();
+                snap.translate(&graphene::Point::new(left, top + (size - h as f32) / 2.0));
+                let colour = if dark { rgb(0xd0d0d0) } else { rgb(0x555555) };
+                snap.append_layout(&layout, &with_alpha(&colour, alpha));
+                snap.restore();
+            }
+        }
+    }
 }

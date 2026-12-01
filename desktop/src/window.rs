@@ -7,7 +7,6 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use bloodline_core::edit::{EditError, Editor, IdSource, Relative};
-use bloodline_core::import::familyscript;
 use bloodline_core::layout::{self, LayoutOptions};
 use bloodline_core::model::{Gender, Id, Person, Settings, Timestamp, Tree};
 use bloodline_core::{file, svg};
@@ -15,6 +14,16 @@ use gtk::{gio, glib};
 
 use crate::canvas::Canvas;
 use crate::sidebar;
+
+#[derive(Debug, Clone, Copy)]
+enum Export {
+    Pdf,
+    Png,
+    Svg,
+    Gedcom7,
+    Gedcom551,
+    Gedzip,
+}
 
 pub struct Doc {
     pub editor: Editor,
@@ -27,6 +36,7 @@ struct AppState {
     doc: Option<Doc>,
     focus: Option<Id>,
     show_labels: bool,
+    show_photos: bool,
 }
 
 pub struct Ui {
@@ -43,6 +53,7 @@ pub struct Ui {
     search_results: gtk::ListBox,
     generations: [adw::SpinRow; 3],
     labels_row: adw::SwitchRow,
+    photos_row: adw::SwitchRow,
     /// Set while the sidebar is being rebuilt, so stray focus-out commits are deferred.
     pub building: Cell<bool>,
     /// Allows closing the window once unsaved changes were dealt with.
@@ -83,11 +94,26 @@ impl Ui {
         let file_section = gio::Menu::new();
         file_section.append(Some("New Tree"), Some("win.new"));
         file_section.append(Some("Open…"), Some("win.open"));
-        file_section.append(Some("Import from Family Echo…"), Some("win.import"));
+        file_section.append(Some("Import…"), Some("win.import"));
         menu.append_section(None, &file_section);
         let save_section = gio::Menu::new();
         save_section.append(Some("Save As…"), Some("win.save-as"));
-        save_section.append(Some("Export as SVG…"), Some("win.export-svg"));
+        save_section.append(Some("Print…"), Some("win.print"));
+        let export_menu = gio::Menu::new();
+        let pictures = gio::Menu::new();
+        pictures.append(Some("PDF…"), Some("win.export-pdf"));
+        pictures.append(Some("PNG Image…"), Some("win.export-png"));
+        pictures.append(Some("SVG Image…"), Some("win.export-svg"));
+        export_menu.append_section(Some("This View"), &pictures);
+        let data = gio::Menu::new();
+        data.append(Some("GEDCOM…"), Some("win.export-gedcom"));
+        data.append(Some("GEDZIP with Photos…"), Some("win.export-gedzip"));
+        data.append(
+            Some("GEDCOM 5.5.1 (Older Programs)…"),
+            Some("win.export-gedcom551"),
+        );
+        export_menu.append_section(Some("Whole Tree"), &data);
+        save_section.append_submenu(Some("Export"), &export_menu);
         menu.append_section(None, &save_section);
         let view_section = gio::Menu::new();
         view_section.append(Some("Show Sidebar"), Some("win.toggle-sidebar"));
@@ -171,6 +197,8 @@ impl Ui {
             .title("Show relationships")
             .build();
         options_list.append(&labels_row);
+        let photos_row = adw::SwitchRow::builder().title("Show photos").build();
+        options_list.append(&photos_row);
         let options = gtk::MenuButton::builder()
             .icon_name("view-more-horizontal-symbolic")
             .tooltip_text("Tree Options")
@@ -202,7 +230,7 @@ impl Ui {
         for (label, action, suggested) in [
             ("New Tree", "win.new", true),
             ("Open…", "win.open", false),
-            ("Import from Family Echo…", "win.import", false),
+            ("Import from Family Echo or GEDCOM…", "win.import", false),
         ] {
             let b = gtk::Button::builder()
                 .label(label)
@@ -266,6 +294,7 @@ impl Ui {
             search_results,
             generations,
             labels_row,
+            photos_row,
             building: Cell::new(false),
             close_confirmed: Cell::new(false),
         });
@@ -304,7 +333,17 @@ impl Ui {
         );
         action("save", Box::new(|ui| ui.save(None::<fn(&Rc<Ui>)>)));
         action("save-as", Box::new(|ui| ui.save_as(None::<fn(&Rc<Ui>)>)));
-        action("export-svg", Box::new(|ui| ui.export_svg()));
+        action("print", Box::new(|ui| ui.print()));
+        for (name, kind) in [
+            ("export-pdf", Export::Pdf),
+            ("export-png", Export::Png),
+            ("export-svg", Export::Svg),
+            ("export-gedcom", Export::Gedcom7),
+            ("export-gedcom551", Export::Gedcom551),
+            ("export-gedzip", Export::Gedzip),
+        ] {
+            action(name, Box::new(move |ui| ui.export(kind)));
+        }
         action("undo", Box::new(|ui| ui.undo_redo(true)));
         action("redo", Box::new(|ui| ui.undo_redo(false)));
         action("zoom-in", Box::new(|ui| ui.canvas.zoom(1.2)));
@@ -328,6 +367,7 @@ impl Ui {
             ("win.open", &["<Control>o"]),
             ("win.save", &["<Control>s"]),
             ("win.save-as", &["<Control><Shift>s"]),
+            ("win.print", &["<Control>p"]),
             ("win.undo", &["<Control>z"]),
             ("win.redo", &["<Control><Shift>z", "<Control>y"]),
             ("win.zoom-in", &["<Control>plus", "<Control>equal"]),
@@ -392,6 +432,16 @@ impl Ui {
         });
 
         let ui = Rc::downgrade(self);
+        self.photos_row.connect_active_notify(move |r| {
+            if let Some(ui) = ui.upgrade()
+                && !ui.building.get()
+            {
+                ui.state.borrow_mut().show_photos = r.is_active();
+                ui.refresh(None, false);
+            }
+        });
+
+        let ui = Rc::downgrade(self);
         self.window.connect_close_request(move |_| {
             let Some(ui) = ui.upgrade() else {
                 return glib::Propagation::Proceed;
@@ -420,6 +470,56 @@ impl Ui {
     /// Reads the tree. Returns `None` when no document is open.
     pub fn with_tree<R>(&self, f: impl FnOnce(&Tree) -> R) -> Option<R> {
         self.state.borrow().doc.as_ref().map(|d| f(d.editor.tree()))
+    }
+
+    /// Reads the whole document (tree and media files).
+    pub fn with_document<R>(&self, f: impl FnOnce(&bloodline_core::Document) -> R) -> Option<R> {
+        self.state
+            .borrow()
+            .doc
+            .as_ref()
+            .map(|d| f(d.editor.document()))
+    }
+
+    /// Asks for a picture and makes it `person`'s profile photo.
+    pub fn choose_photo(self: &Rc<Self>, person: Id) {
+        let filters = gio::ListStore::new::<gtk::FileFilter>();
+        let f = gtk::FileFilter::new();
+        f.set_name(Some("Pictures"));
+        f.add_mime_type("image/jpeg");
+        f.add_mime_type("image/png");
+        f.add_mime_type("image/webp");
+        f.add_mime_type("image/gif");
+        filters.append(&f);
+        let dialog = gtk::FileDialog::builder()
+            .title("Choose a Photo")
+            .filters(&filters)
+            .modal(true)
+            .build();
+        let ui = Rc::downgrade(self);
+        dialog.open(Some(&self.window), gio::Cancellable::NONE, move |res| {
+            let (Some(ui), Ok(file)) = (ui.upgrade(), res) else {
+                return;
+            };
+            let Some(path) = file.path() else { return };
+            glib::MainContext::default().spawn_local(async move {
+                // Decoding and resizing a big photo takes a moment: keep the window responsive.
+                let prepared = gio::spawn_blocking(move || {
+                    std::fs::read(&path)
+                        .map_err(|e| e.to_string())
+                        .and_then(|b| bloodline_core::photo::prepare(&b).map_err(|e| e.to_string()))
+                })
+                .await;
+                match prepared {
+                    Ok(Ok(photo)) => {
+                        ui.state.borrow_mut().show_photos = true;
+                        ui.edit(true, |e| e.set_photo(person, photo));
+                    }
+                    Ok(Err(e)) => ui.toast(&capitalise(&e)),
+                    Err(_) => ui.toast("Couldn't read the photo"),
+                }
+            });
+        });
     }
 
     pub fn focus(&self) -> Option<Id> {
@@ -604,6 +704,12 @@ impl Ui {
             ("save", has_doc),
             ("save-as", has_doc),
             ("export-svg", has_doc),
+            ("export-pdf", has_doc),
+            ("export-png", has_doc),
+            ("export-gedcom", has_doc),
+            ("export-gedcom551", has_doc),
+            ("export-gedzip", has_doc),
+            ("print", has_doc),
             ("home", has_doc),
             ("find", has_doc),
         ] {
@@ -634,7 +740,9 @@ impl Ui {
             children: g.children,
             others: g.others,
             show_labels: st.show_labels,
+            show_photos: st.show_photos,
         };
+        self.canvas.sync_photos(doc.editor.document());
         let l = layout::layout(tree, focus, &opts);
         self.canvas.set_layout(l, focus, keep);
 
@@ -647,6 +755,7 @@ impl Ui {
             row.set_value(f64::from(v));
         }
         self.labels_row.set_active(st.show_labels);
+        self.photos_row.set_active(st.show_photos);
         self.building.set(false);
 
         if rebuild_sidebar {
@@ -760,6 +869,10 @@ impl Ui {
         }
         {
             let mut st = self.state.borrow_mut();
+            st.show_photos = editor
+                .tree()
+                .living_people()
+                .any(|(_, p)| p.photo.is_some());
             st.doc = Some(Doc { editor, path });
             st.focus = focus;
         }
@@ -788,11 +901,12 @@ impl Ui {
     }
 
     pub fn open_path(self: &Rc<Self>, path: &Path) {
-        let is_familyscript = path
+        let ext = path
             .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("txt"));
-        if is_familyscript {
-            return self.import_familyscript(path);
+            .map(|e| e.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        if bloodline_core::import::EXTENSIONS.contains(&ext.as_str()) {
+            return self.import(path);
         }
         match file::open(path) {
             Ok(opened) => {
@@ -814,43 +928,45 @@ impl Ui {
         }
     }
 
-    fn import_familyscript(self: &Rc<Self>, path: &Path) {
-        let text = match std::fs::read_to_string(path) {
-            Ok(t) => t,
-            Err(e) => return self.toast(&format!("Couldn't read {}: {e}", display_name(path))),
-        };
-        let now = Timestamp::now();
-        let mut ids = IdSource::Random;
-        let mut result = familyscript::import(&text, "", &mut ids, now);
-        result.document.tree.name = result.title.clone().unwrap_or_else(|| "My Family".into());
-        let dir = path.parent().map(Path::to_owned).unwrap_or_default();
-        let photos = familyscript::attach_images(&mut result, &mut ids, now, |id| {
-            std::fs::read(dir.join(format!("image-{id}.jpg"))).ok()
-        });
-        let people = result.document.tree.people.len();
-        self.load(Editor::new(result.document, false), None);
-        let mut msg = format!("Imported {people} people");
-        if photos > 0 {
-            msg.push_str(&format!(" and {photos} photos"));
+    /// Imports a Family Echo, GEDCOM or GEDZIP file as a new, unsaved tree.
+    fn import(self: &Rc<Self>, path: &Path) {
+        match bloodline_core::import::from_path(path, &mut IdSource::Random, Timestamp::now()) {
+            Ok(imported) => {
+                let people = imported.document.tree.people.len();
+                let warnings = imported.warnings.len();
+                self.load(Editor::new(imported.document, false), None);
+                let mut msg = format!("Imported {people} people");
+                if imported.media > 0 {
+                    msg.push_str(&format!(" and {} photos", imported.media));
+                }
+                if warnings > 0 {
+                    msg.push_str(&format!(
+                        " ({warnings} things couldn't be imported exactly)"
+                    ));
+                }
+                msg.push_str(". Save to keep it as a Bloodline file.");
+                self.toast(&msg);
+            }
+            Err(e) => self.toast(&format!("Couldn't import {}: {e}", display_name(path))),
         }
-        msg.push_str(". Save to keep it as a Bloodline file.");
-        self.toast(&msg);
     }
 
-    fn choose_open(self: &Rc<Self>, familyscript: bool) {
+    fn choose_open(self: &Rc<Self>, import: bool) {
         let filters = gio::ListStore::new::<gtk::FileFilter>();
         let f = gtk::FileFilter::new();
-        if familyscript {
-            f.set_name(Some("Family Echo FamilyScript (.txt)"));
-            f.add_pattern("*.txt");
+        if import {
+            f.set_name(Some("Family Echo or GEDCOM (.txt, .ged, .gdz)"));
+            for ext in bloodline_core::import::EXTENSIONS {
+                f.add_suffix(ext);
+            }
         } else {
             f.set_name(Some("Bloodline trees"));
-            f.add_pattern("*.bloodline");
+            f.add_suffix("bloodline");
         }
         filters.append(&f);
         let dialog = gtk::FileDialog::builder()
-            .title(if familyscript {
-                "Import from Family Echo"
+            .title(if import {
+                "Import a Family Tree"
             } else {
                 "Open Family Tree"
             })
@@ -951,10 +1067,56 @@ impl Ui {
         }
     }
 
-    fn export_svg(self: &Rc<Self>) {
+    /// The current view's layout, as drawn on screen.
+    fn current_layout(&self) -> Option<layout::Layout> {
+        let st = self.state.borrow();
+        let (doc, focus) = (st.doc.as_ref()?, st.focus?);
+        let t = doc.editor.tree();
+        let g = t.settings.generations;
+        let opts = LayoutOptions {
+            parents: g.parents,
+            children: g.children,
+            others: g.others,
+            show_labels: st.show_labels,
+            show_photos: st.show_photos,
+        };
+        Some(layout::layout(t, focus, &opts))
+    }
+
+    fn print(self: &Rc<Self>) {
+        let Some(l) = self.current_layout() else {
+            return;
+        };
+        let result = self
+            .with_document(|d| crate::render::print(&self.window, l, d))
+            .unwrap_or(Ok(()));
+        if let Err(e) = result {
+            self.toast(&format!("Couldn't print: {e}"));
+        }
+    }
+
+    /// Exports the current view (PDF, PNG, SVG) or the whole tree (GEDCOM, GEDZIP).
+    fn export(self: &Rc<Self>, kind: Export) {
+        let name = self
+            .with_tree(|t| {
+                if t.name.is_empty() {
+                    "Family tree".to_owned()
+                } else {
+                    t.name.clone()
+                }
+            })
+            .unwrap_or_default();
+        let (title, ext) = match kind {
+            Export::Pdf => ("Export as PDF", "pdf"),
+            Export::Png => ("Export as PNG", "png"),
+            Export::Svg => ("Export as SVG", "svg"),
+            Export::Gedcom7 => ("Export as GEDCOM", "ged"),
+            Export::Gedcom551 => ("Export as GEDCOM 5.5.1", "ged"),
+            Export::Gedzip => ("Export as GEDZIP with Photos", "gdz"),
+        };
         let dialog = gtk::FileDialog::builder()
-            .title("Export as SVG")
-            .initial_name("Family tree.svg")
+            .title(title)
+            .initial_name(format!("{name}.{ext}"))
             .modal(true)
             .build();
         let ui = Rc::downgrade(self);
@@ -963,22 +1125,32 @@ impl Ui {
                 return;
             };
             let Some(path) = file.path() else { return };
-            let svg = {
-                let st = ui.state.borrow();
-                let (Some(doc), Some(focus)) = (st.doc.as_ref(), st.focus) else {
-                    return;
-                };
-                let t = doc.editor.tree();
-                let g = t.settings.generations;
-                let opts = LayoutOptions {
-                    parents: g.parents,
-                    children: g.children,
-                    others: g.others,
-                    show_labels: st.show_labels,
-                };
-                svg::render(&layout::layout(t, focus, &opts))
-            };
-            match std::fs::write(&path, svg) {
+            let layout = ui.current_layout();
+            let result = ui
+                .with_document(|doc| -> Result<(), String> {
+                    use bloodline_core::gedcom::{Version, export};
+                    let write =
+                        |bytes: Vec<u8>| std::fs::write(&path, bytes).map_err(|e| e.to_string());
+                    match (kind, layout) {
+                        (Export::Pdf, Some(l)) => {
+                            crate::render::export_pdf(&l, doc, &path).map_err(|e| e.to_string())
+                        }
+                        (Export::Png, Some(l)) => crate::render::export_png(&l, doc, &path),
+                        (Export::Svg, Some(l)) => write(svg::render(&l, Some(doc)).into_bytes()),
+                        (Export::Gedcom7, _) => {
+                            write(export::export(doc, Version::V7).into_bytes())
+                        }
+                        (Export::Gedcom551, _) => {
+                            write(export::export(doc, Version::V551).into_bytes())
+                        }
+                        (Export::Gedzip, _) => {
+                            write(export::export_gedzip(doc).map_err(|e| e.to_string())?)
+                        }
+                        _ => Ok(()),
+                    }
+                })
+                .unwrap_or(Ok(()));
+            match result {
                 Ok(()) => ui.toast(&format!("Exported {}", display_name(&path))),
                 Err(e) => ui.toast(&format!("Couldn't export: {e}")),
             }
@@ -1080,6 +1252,45 @@ impl Ui {
                 "new" => self.new_tree(),
                 "saveas" => {
                     self.write_to(Path::new(arg));
+                }
+                "scroll" => {
+                    if let Some(sw) = self
+                        .sidebar_slot
+                        .ancestor(gtk::ScrolledWindow::static_type())
+                        .and_downcast::<gtk::ScrolledWindow>()
+                    {
+                        let px: f64 = arg.parse().unwrap_or(0.0);
+                        let sw2 = sw.clone();
+                        glib::timeout_add_local_once(
+                            std::time::Duration::from_millis(600),
+                            move || {
+                                sw2.vadjustment().set_value(px);
+                            },
+                        );
+                    }
+                }
+                "photo" => {
+                    if let (Some(id), Ok(bytes)) = (self.focus(), std::fs::read(arg))
+                        && let Ok(p) = bloodline_core::photo::prepare(&bytes)
+                    {
+                        self.state.borrow_mut().show_photos = true;
+                        self.edit(true, |e| e.set_photo(id, p));
+                    }
+                }
+                "pdf" | "png" => {
+                    if let Some(l) = self.current_layout() {
+                        let path = Path::new(arg);
+                        let r = self.with_document(|d| {
+                            if cmd == "pdf" {
+                                crate::render::export_pdf(&l, d, path).map_err(|e| e.to_string())
+                            } else {
+                                crate::render::export_png(&l, d, path)
+                            }
+                        });
+                        if let Some(Err(e)) = r {
+                            eprintln!("export failed: {e}");
+                        }
+                    }
                 }
                 "undo" => self.undo_redo(true),
                 "redo" => self.undo_redo(false),

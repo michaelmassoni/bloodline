@@ -250,9 +250,54 @@ pub fn build(ui: &Rc<Ui>, tree: &Tree, id: Id) -> gtk::Widget {
         .name("sidebar-sub")
         .build();
     sub_label.add_css_class("dim-label");
-    let header = gtk::Box::new(gtk::Orientation::Vertical, 4);
-    header.append(&name_label);
-    header.append(&sub_label);
+    let text = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    text.set_valign(gtk::Align::Center);
+    text.append(&name_label);
+    text.append(&sub_label);
+
+    // Photo: the portrait (or initials), with buttons to change or remove it.
+    let avatar = adw::Avatar::new(80, Some(&person.display_name()), true);
+    let texture = person.photo.and_then(|mid| {
+        ui.with_document(|d| {
+            let m = d.tree.media.get(&mid)?;
+            let bytes = d.media.get(&m.file)?;
+            gtk::gdk::Texture::from_bytes(&glib::Bytes::from(bytes)).ok()
+        })
+        .flatten()
+    });
+    let has_photo = texture.is_some();
+    avatar.set_custom_image(texture.as_ref());
+    let photo_buttons = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    let choose = gtk::Button::builder()
+        .label(if has_photo {
+            "Change Photo…"
+        } else {
+            "Add Photo…"
+        })
+        .build();
+    choose.add_css_class("flat");
+    let w = Rc::downgrade(ui);
+    choose.connect_clicked(move |_| {
+        if let Some(ui) = w.upgrade() {
+            ui.choose_photo(id);
+        }
+    });
+    photo_buttons.append(&choose);
+    if has_photo {
+        let remove = gtk::Button::builder().label("Remove").build();
+        remove.add_css_class("flat");
+        let w = Rc::downgrade(ui);
+        remove.connect_clicked(move |_| {
+            if let Some(ui) = w.upgrade() {
+                ui.edit(true, |e| e.remove_photo(id));
+            }
+        });
+        photo_buttons.append(&remove);
+    }
+    text.append(&photo_buttons);
+    let header = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    header.append(&avatar);
+    header.append(&text);
     root.append(&header);
 
     // Add relatives.
@@ -568,41 +613,66 @@ pub fn build(ui: &Rc<Ui>, tree: &Tree, id: Id) -> gtk::Widget {
         root.append(&g);
     }
 
-    // Parents.
+    // Parents: one group per parent set, one row per parent (click to go to them), then the
+    // kind of link.
     let sets = tree.parent_sets_of(id);
-    if !sets.is_empty() {
-        let g = group("Parents");
-        for (_, s) in sets {
-            let names: Vec<String> = s
-                .parents
-                .iter()
-                .filter_map(|p| tree.person(*p).map(Person::display_name))
-                .collect();
-            let selected = PARENT_KINDS
-                .iter()
-                .position(|(_, k)| *k == s.kind())
-                .unwrap_or(0);
-            let labels: Vec<&str> = PARENT_KINDS.iter().map(|(n, _)| *n).collect();
-            let row = combo(&names.join(" & "), &labels, selected);
-            row.set_subtitle(match s.rank {
-                1 => "Parents",
-                2 => "Second parents",
-                _ => "Third parents",
-            });
-            let (rank, parents, description) =
-                (s.rank, s.parents.clone(), s.kind_description.clone());
+    let several = sets.len() > 1;
+    for (_, s) in sets {
+        let g = group(match (s.rank, several) {
+            (1, false) => "Parents",
+            (1, true) => "First Parents",
+            (2, _) => "Second Parents",
+            _ => "Third Parents",
+        });
+        let kind = s.kind();
+        for parent in &s.parents {
+            let Some(pp) = tree.person(*parent) else {
+                continue;
+            };
+            let role = match (kind, pp.gender) {
+                (ParentKind::Owner, _) => "Owner",
+                (ParentKind::Godparent, Some(Gender::Female)) => "Godmother",
+                (ParentKind::Godparent, Some(Gender::Male)) => "Godfather",
+                (ParentKind::Godparent, _) => "Godparent",
+                (ParentKind::Guardian, _) => "Guardian",
+                (_, Some(Gender::Female)) => "Mother",
+                (_, Some(Gender::Male)) => "Father",
+                _ => "Parent",
+            };
+            let row = adw::ActionRow::builder()
+                .title(pp.display_name())
+                .use_markup(false)
+                .subtitle(role)
+                .activatable(true)
+                .build();
+            row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
             let w = Rc::downgrade(ui);
-            row.connect_selected_notify(move |c| {
+            let target = *parent;
+            row.connect_activated(move |_| {
                 if let Some(ui) = w.upgrade() {
-                    let kind = PARENT_KINDS[c.selected() as usize].1;
-                    let (parents, description) = (parents.clone(), description.clone());
-                    ui.edit(true, |e| {
-                        e.set_parents(id, rank, parents, kind, description)
-                    });
+                    ui.set_focus(target, false);
                 }
             });
             g.add(&row);
         }
+        let selected = PARENT_KINDS
+            .iter()
+            .position(|(_, k)| *k == kind)
+            .unwrap_or(0);
+        let labels: Vec<&str> = PARENT_KINDS.iter().map(|(n, _)| *n).collect();
+        let row = combo("Type", &labels, selected);
+        let (rank, parents, description) = (s.rank, s.parents.clone(), s.kind_description.clone());
+        let w = Rc::downgrade(ui);
+        row.connect_selected_notify(move |c| {
+            if let Some(ui) = w.upgrade() {
+                let kind = PARENT_KINDS[c.selected() as usize].1;
+                let (parents, description) = (parents.clone(), description.clone());
+                ui.edit(true, |e| {
+                    e.set_parents(id, rank, parents, kind, description)
+                });
+            }
+        });
+        g.add(&row);
         root.append(&g);
     }
 

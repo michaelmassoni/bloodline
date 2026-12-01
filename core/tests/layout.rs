@@ -67,6 +67,7 @@ fn fixture_from_me() {
     let me = f.id("Me");
     let opts = LayoutOptions {
         show_labels: true,
+        show_photos: false,
         ..LayoutOptions::default()
     };
     let l = layout(tree, me, &opts);
@@ -106,6 +107,7 @@ fn generation_limits() {
         children: 1,
         others: 0,
         show_labels: false,
+        show_photos: false,
     };
     let l = layout(f.e.tree(), me, &opts);
     check_properties(&l, me);
@@ -136,12 +138,14 @@ fn every_focus_in_the_fixture() {
             children: 5,
             others: 3,
             show_labels: true,
+            show_photos: true,
         },
         LayoutOptions {
             parents: 0,
             children: 0,
             others: 0,
             show_labels: false,
+            show_photos: false,
         },
     ] {
         for (&id, _) in tree.living_people() {
@@ -224,6 +228,7 @@ fn random_trees_hold_the_properties() {
                 children: 1 + (i % 3) as u8,
                 others: (i % 3) as u8,
                 show_labels: i % 2 == 0,
+                show_photos: false,
             };
             let l = layout(tree, focus, &opts);
             check_properties(&l, focus);
@@ -240,6 +245,7 @@ fn labels_stay_relative_to_me() {
         f.id("Al"),
         &LayoutOptions {
             show_labels: true,
+            show_photos: false,
             ..LayoutOptions::default()
         },
     );
