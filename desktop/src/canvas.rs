@@ -477,9 +477,9 @@ fn palette(dark: bool) -> Palette {
 
 fn box_fill(b: &PersonBox, dark: bool) -> gdk::RGBA {
     if !dark {
-        return rgb(b.fill.light_rgb());
+        return rgb(b.shade(b.fill.light_rgb()));
     }
-    rgb(match b.fill {
+    rgb(b.shade(match b.fill {
         Fill::Female => 0x4d3440,
         Fill::Male => 0x2f3d50,
         Fill::OtherGender => 0x3f3552,
@@ -487,7 +487,7 @@ fn box_fill(b: &PersonBox, dark: bool) -> gdk::RGBA {
         Fill::Living => 0x2f4630,
         Fill::Deceased => 0x403d39,
         Fill::Label(c) => c,
-    })
+    }))
 }
 
 fn with_alpha(c: &gdk::RGBA, a: f64) -> gdk::RGBA {

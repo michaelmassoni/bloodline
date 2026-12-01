@@ -19,6 +19,8 @@ pub const PHOTO_SIZE: f64 = 52.0;
 pub const SIBLING_GAP: f64 = 16.0;
 pub const PARTNER_GAP: f64 = 8.0;
 pub const GENERATION_GAP: f64 = 56.0;
+/// A child line within this distance of its parents' drop is drawn straight down from the drop.
+const SNAP: f64 = 12.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LayoutOptions {
@@ -101,6 +103,29 @@ impl Fill {
             Fill::Label(rgb) => rgb,
         }
     }
+}
+
+impl PersonBox {
+    /// Whether apps draw this box's fill through [`grey_out`]: deceased people, unless the fill
+    /// already marks them as deceased.
+    pub fn greyed(&self) -> bool {
+        self.deceased && self.fill != Fill::Deceased
+    }
+
+    /// The colour to draw this box with, given its fill in the app's palette: greyed out when
+    /// [`greyed`](Self::greyed).
+    pub fn shade(&self, rgb: u32) -> u32 {
+        if self.greyed() { grey_out(rgb) } else { rgb }
+    }
+}
+
+/// A deceased person's fill: the colour mostly washed to grey of the same lightness, keeping a
+/// fifth of it, as RGB (`layout.md`).
+pub fn grey_out(rgb: u32) -> u32 {
+    let [_, r, g, b] = rgb.to_be_bytes().map(f64::from);
+    let luma = 0.299 * r + 0.587 * g + 0.114 * b;
+    let mix = |c: f64| (luma + (c - luma) * 0.2).round().clamp(0.0, 255.0) as u32;
+    (mix(r) << 16) | (mix(g) << 8) | mix(b)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -533,9 +558,9 @@ impl Builder<'_> {
                 Side::ByAge => i == 0,
             };
             let dx = if leftwards {
-                (target - x).min(max_left_shift(&group, &b))
+                (target - x).min(max_left_shift(&group, &b, row))
             } else {
-                (target - x).max(min_right_shift(&group, &b))
+                (target - x).max(min_right_shift(&group, &b, row))
             };
             b.shift(dx);
             placed_x[i] = Some(x + dx);
@@ -700,28 +725,38 @@ impl Builder<'_> {
     }
 }
 
+/// The gap between two blocks on `row`: the partner gap on `couple_row`, where a family's two
+/// parents meet (each is the inner edge of their side of the family), else the sibling gap.
+fn gap_on(row: i32, couple_row: i32) -> f64 {
+    if row == couple_row {
+        PARTNER_GAP
+    } else {
+        SIBLING_GAP
+    }
+}
+
 /// The largest shift of `b` that keeps it left of `placed` on every shared row.
-fn max_left_shift(placed: &Block, b: &Block) -> f64 {
+fn max_left_shift(placed: &Block, b: &Block, couple_row: i32) -> f64 {
     b.contour
         .iter()
         .filter_map(|(row, (_, right))| {
             placed
                 .contour
                 .get(row)
-                .map(|(left, _)| left - SIBLING_GAP - right)
+                .map(|(left, _)| left - gap_on(*row, couple_row) - right)
         })
         .fold(f64::INFINITY, f64::min)
 }
 
 /// The smallest shift of `b` that keeps it right of `placed` on every shared row.
-fn min_right_shift(placed: &Block, b: &Block) -> f64 {
+fn min_right_shift(placed: &Block, b: &Block, couple_row: i32) -> f64 {
     b.contour
         .iter()
         .filter_map(|(row, (left, _))| {
             placed
                 .contour
                 .get(row)
-                .map(|(_, right)| right + SIBLING_GAP - left)
+                .map(|(_, right)| right + gap_on(*row, couple_row) - left)
         })
         .fold(f64::NEG_INFINITY, f64::max)
 }
@@ -944,6 +979,8 @@ fn finish(tree: &Tree, focus: Id, opts: &LayoutOptions, block: Block) -> Layout 
                         .iter()
                         .filter(|(_, k)| *k == group)
                         .map(|(c, _)| boxes[*c].x + BOX_WIDTH / 2.0)
+                        // A child just off the drop joins it straight down, inside their box.
+                        .map(|x| if (x - ax).abs() <= SNAP { ax } else { x })
                         .collect();
                     if xs.is_empty() {
                         continue;

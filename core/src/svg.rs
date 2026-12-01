@@ -80,7 +80,7 @@ pub fn render(layout: &Layout, document: Option<&Document>) -> String {
             b.y,
             b.width,
             b.height,
-            b.fill.light_rgb(),
+            b.shade(b.fill.light_rgb()),
         );
         let mut y = b.y + 22.0;
         if layout.show_photos {
