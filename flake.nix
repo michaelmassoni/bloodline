@@ -82,6 +82,9 @@
             androidPkgs.jdk17
           ];
           ANDROID_HOME = "${androidSdk}/libexec/android-sdk";
+          # The deprecated name too, pointing at the same SDK: the Android Gradle plugin refuses
+          # to build when an inherited one (GitHub's runners set it) names a different SDK.
+          ANDROID_SDK_ROOT = "${androidSdk}/libexec/android-sdk";
           ANDROID_NDK_HOME = "${androidSdk}/libexec/android-sdk/ndk/${ndkVersion}";
           JAVA_HOME = androidPkgs.jdk17.home;
           # The Android Gradle plugin downloads a prebuilt aapt2 that can't run on NixOS; use the
