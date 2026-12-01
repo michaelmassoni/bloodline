@@ -262,7 +262,7 @@ impl Ui {
             .sidebar_width_fraction(0.28)
             .build();
         let calendar_toggle = gtk::ToggleButton::builder()
-            .icon_name("x-office-calendar-symbolic")
+            .icon_name("bloodline-birthday-symbolic")
             .tooltip_text("Birthdays and Anniversaries (Ctrl+K)")
             .build();
         header.pack_end(&calendar_toggle);

@@ -28,7 +28,20 @@ fn main() -> glib::ExitCode {
     let ui: Rc<RefCell<Option<Rc<window::Ui>>>> = Rc::default();
 
     // GTK is only initialised once the application starts up.
-    app.connect_startup(|_| gtk::Window::set_default_icon_name(APP_ID));
+    app.connect_startup(|_| {
+        gtk::Window::set_default_icon_name(APP_ID);
+        // The installed app finds its own icons in the system icon theme; when run from the source
+        // checkout, look in the repository too.
+        let dev_icons = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/data/icons/hicolor/symbolic/apps"
+        );
+        if let Some(display) = gtk::gdk::Display::default()
+            && std::path::Path::new(dev_icons).exists()
+        {
+            gtk::IconTheme::for_display(&display).add_search_path(dev_icons);
+        }
+    });
 
     let about = gio::SimpleAction::new("about", None);
     about.connect_activate(|_, _| {
