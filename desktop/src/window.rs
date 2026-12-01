@@ -56,6 +56,8 @@ pub struct Ui {
     photos_row: adw::SwitchRow,
     /// Set while the sidebar is being rebuilt, so stray focus-out commits are deferred.
     pub building: Cell<bool>,
+    /// The person form, built once and reused.
+    sidebar: RefCell<Option<Rc<sidebar::Sidebar>>>,
     /// Allows closing the window once unsaved changes were dealt with.
     close_confirmed: Cell<bool>,
 }
@@ -296,6 +298,7 @@ impl Ui {
             labels_row,
             photos_row,
             building: Cell::new(false),
+            sidebar: RefCell::new(None),
             close_confirmed: Cell::new(false),
         });
         ui.connect(app);
@@ -743,7 +746,7 @@ impl Ui {
             show_photos: st.show_photos,
         };
         self.canvas.sync_photos(doc.editor.document());
-        let l = layout::layout(tree, focus, &opts);
+        let l = crate::timed("layout", || layout::layout(tree, focus, &opts));
         self.canvas.set_layout(l, focus, keep);
 
         self.building.set(true);
@@ -768,14 +771,25 @@ impl Ui {
 
     fn rebuild_sidebar(self: &Rc<Self>) {
         self.building.set(true);
-        let widget = {
+        {
             let st = self.state.borrow();
             match (st.doc.as_ref(), st.focus) {
-                (Some(doc), Some(focus)) => Some(sidebar::build(self, doc.editor.tree(), focus)),
-                _ => None,
+                (Some(doc), Some(focus)) => {
+                    let sidebar = self
+                        .sidebar
+                        .borrow_mut()
+                        .get_or_insert_with(|| sidebar::Sidebar::new(self))
+                        .clone();
+                    if self.sidebar_slot.child().as_ref() != Some(sidebar.root.upcast_ref()) {
+                        self.sidebar_slot.set_child(Some(&sidebar.root));
+                    }
+                    crate::timed("show sidebar", || {
+                        sidebar.show(self, doc.editor.tree(), focus)
+                    });
+                }
+                _ => self.sidebar_slot.set_child(None::<&gtk::Widget>),
             }
-        };
-        self.sidebar_slot.set_child(widget.as_ref());
+        }
         self.building.set(false);
     }
 
@@ -1203,7 +1217,11 @@ impl Ui {
     /// For automated checks: saves a PNG of the window, then quits.
     pub fn screenshot_and_quit(self: &Rc<Self>, path: PathBuf) {
         let window = self.window.clone();
-        glib::timeout_add_local_once(std::time::Duration::from_millis(1200), move || {
+        let delay = std::env::var("BLOODLINE_SCREENSHOT_DELAY")
+            .ok()
+            .and_then(|d| d.parse().ok())
+            .unwrap_or(1200);
+        glib::timeout_add_local_once(std::time::Duration::from_millis(delay), move || {
             let paintable = gtk::WidgetPaintable::new(Some(&window));
             let (w, h) = (window.width(), window.height());
             let snapshot = gtk::Snapshot::new();
@@ -1292,6 +1310,8 @@ impl Ui {
                         }
                     }
                 }
+                "pan" => self.canvas.demo_pan(arg.parse().unwrap_or(1000)),
+                "frames" => self.canvas.record_frames(arg.parse().unwrap_or(1000)),
                 "undo" => self.undo_redo(true),
                 "redo" => self.undo_redo(false),
                 "light" => {

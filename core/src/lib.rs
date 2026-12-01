@@ -9,6 +9,7 @@ pub mod edit;
 pub mod file;
 pub mod gedcom;
 pub mod import;
+pub mod index;
 pub mod layout;
 pub mod model;
 pub mod photo;

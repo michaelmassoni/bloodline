@@ -1,10 +1,10 @@
 //! The tree canvas: draws a core `Layout` and handles pan, zoom, click-to-focus and the
 //! animated slide when the focus changes. It computes no layout itself.
 //!
-//! The tree is built once into a GSK render node (boxes, lines, shaped text) and cached.
-//! Panning and zooming only change the transform the cached node is drawn with, so the GPU does
-//! the work and dragging stays smooth however big the tree is. The node is rebuilt only when
-//! the layout or theme changes, or on each frame of the short focus animation.
+//! Each box is drawn once into its own GSK render node and cached by its contents; the lines are
+//! one node per layout, made of plain rectangles. A frame only places these cached nodes with the
+//! view transform, so panning, zooming and the focus animation cost almost nothing, and the GPU
+//! draws only native primitives (colour, border, texture and text nodes).
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -43,8 +43,10 @@ pub struct State {
     on_select: Option<Rc<dyn Fn(Id)>>,
     /// Decoded profile photos, by media id (media files never change once stored).
     photos: HashMap<Id, gdk::Texture>,
-    /// The tree drawn in world coordinates; `None` when it must be rebuilt.
-    cache: Option<gsk::RenderNode>,
+    /// All connector lines, drawn in world coordinates; `None` when they must be rebuilt.
+    lines: Option<gsk::RenderNode>,
+    /// Each box drawn at the origin, by everything its drawing depends on.
+    boxes: HashMap<BoxKey, gsk::RenderNode>,
 }
 
 impl State {
@@ -88,16 +90,7 @@ mod imp {
             let dark = adw::StyleManager::default().is_dark();
             let p = palette(dark);
             snapshot.append_color(&p.background, &graphene::Rect::new(0.0, 0.0, w, h));
-            if s.cache.is_none() {
-                s.cache = build_tree(&s, &widget, dark);
-            }
-            if let Some(node) = &s.cache {
-                snapshot.save();
-                snapshot.translate(&graphene::Point::new(s.offset.0 as f32, s.offset.1 as f32));
-                snapshot.scale(s.scale as f32, s.scale as f32);
-                snapshot.append_node(node);
-                snapshot.restore();
-            }
+            compose(&mut s, &widget, snapshot, dark);
         }
 
         fn size_allocate(&self, width: i32, height: i32, baseline: i32) {
@@ -169,7 +162,7 @@ impl Canvas {
             }
         }
         if changed {
-            s.cache = None;
+            s.boxes.clear();
         }
     }
 
@@ -182,7 +175,11 @@ impl Canvas {
         let w = self.area.downgrade();
         adw::StyleManager::default().connect_dark_notify(move |_| {
             if let Some(area) = w.upgrade() {
-                area.imp().state.borrow_mut().cache = None;
+                {
+                    let mut s = area.imp().state.borrow_mut();
+                    s.lines = None;
+                    s.boxes.clear();
+                }
                 area.queue_draw();
             }
         });
@@ -339,7 +336,6 @@ impl Canvas {
                 if done {
                     s.animation = None;
                 }
-                s.cache = None;
                 drop(s);
                 area.queue_draw();
                 if done {
@@ -350,9 +346,65 @@ impl Canvas {
             });
         }
         s.layout = layout;
-        s.cache = None;
+        s.lines = None;
         drop(s);
         self.area.queue_draw();
+    }
+
+    /// Profiling: drags the view back and forth for `ms` milliseconds, then reports frame times.
+    pub fn demo_pan(&self, ms: u64) {
+        let start = std::cell::Cell::new(None::<i64>);
+        let base = self.state().offset;
+        self.area.add_tick_callback(move |area, clock| {
+            let now = clock.frame_time();
+            let t0 = *start.get().get_or_insert(now);
+            start.set(Some(t0));
+            let t = (now - t0) as f64 / 1000.0;
+            let mut s = area.imp().state.borrow_mut();
+            s.offset = (
+                base.0 + 300.0 * (t / 250.0).sin(),
+                base.1 + 80.0 * (t / 400.0).sin(),
+            );
+            drop(s);
+            area.queue_draw();
+            if t < ms as f64 {
+                glib::ControlFlow::Continue
+            } else {
+                glib::ControlFlow::Break
+            }
+        });
+        self.record_frames(ms);
+    }
+
+    /// Profiling: records how long frames take over the next `ms` milliseconds.
+    pub fn record_frames(&self, ms: u64) {
+        let times = std::rc::Rc::new(std::cell::RefCell::new(Vec::<i64>::new()));
+        let t = times.clone();
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+        self.area.add_tick_callback(move |_, clock| {
+            t.borrow_mut().push(clock.frame_time());
+            if std::time::Instant::now() < until {
+                glib::ControlFlow::Continue
+            } else {
+                glib::ControlFlow::Break
+            }
+        });
+        glib::timeout_add_local_once(std::time::Duration::from_millis(ms), move || {
+            let v = times.borrow();
+            let gaps: Vec<f64> = v
+                .windows(2)
+                .map(|w| (w[1] - w[0]) as f64 / 1000.0)
+                .collect();
+            if !gaps.is_empty() {
+                let avg = gaps.iter().sum::<f64>() / gaps.len() as f64;
+                let max = gaps.iter().copied().fold(0.0, f64::max);
+                let slow = gaps.iter().filter(|g| **g > 20.0).count();
+                eprintln!(
+                    "[profile] frames: {} in {ms} ms, avg {avg:.1} ms, worst {max:.1} ms, {slow} over 20 ms",
+                    gaps.len() + 1
+                );
+            }
+        });
     }
 
     /// Centres a person's box in the view.
@@ -462,43 +514,133 @@ fn with_alpha(c: &gdk::RGBA, a: f64) -> gdk::RGBA {
     gdk::RGBA::new(c.red(), c.green(), c.blue(), c.alpha() * a as f32)
 }
 
-/// Draws the whole tree in world coordinates into one render node.
-fn build_tree(s: &State, widget: &TreeCanvas, dark: bool) -> Option<gsk::RenderNode> {
-    let p = palette(dark);
-    let snap = gtk::Snapshot::new();
-    let progress = s.animation.as_ref().map_or(1.0, |a| ease(a.progress));
+/// Everything a box's drawing depends on: a box is redrawn only when this changes.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct BoxKey {
+    person: Id,
+    text: [String; 4],
+    role: u8,
+    colour: String,
+    gender: Option<u8>,
+    deceased: bool,
+    photo: Option<Id>,
+    show_photos: bool,
+    size: (u32, u32),
+    dark: bool,
+}
 
-    // Lines, one path per style.
-    let styles: [(LineKind, &[f32], f32, f64); 5] = [
-        (LineKind::Partner, &[], 2.0, 1.0),
-        (LineKind::ExPartner, &[6.0, 4.0], 2.0, 0.8),
-        (LineKind::Child, &[], 1.5, 1.0),
-        (LineKind::ChildOther, &[4.0, 3.0], 1.5, 1.0),
-        (LineKind::GhostLink, &[2.0, 4.0], 1.0, 0.5),
-    ];
-    for (kind, dash, width, alpha) in styles {
-        let builder = gsk::PathBuilder::new();
-        let mut any = false;
-        for line in s.layout.lines.iter().filter(|l| l.kind == kind) {
-            for (i, (x, y)) in line.points.iter().enumerate() {
-                if i == 0 {
-                    builder.move_to(*x as f32, *y as f32);
-                } else {
-                    builder.line_to(*x as f32, *y as f32);
-                }
-            }
-            any = true;
-        }
-        if any {
-            let stroke = gsk::Stroke::new(width);
-            stroke.set_dash(dash);
-            snap.append_stroke(
-                &builder.to_path(),
-                &stroke,
-                &with_alpha(&p.line, alpha * progress),
-            );
+impl BoxKey {
+    fn new(b: &PersonBox, show_photos: bool, dark: bool) -> Self {
+        Self {
+            person: b.person,
+            text: [
+                b.given.clone(),
+                b.surname.clone(),
+                b.years.clone(),
+                b.label.clone(),
+            ],
+            role: b.role as u8,
+            colour: b.colour.clone(),
+            gender: b.gender.map(|g| g as u8),
+            deceased: b.deceased,
+            photo: b.photo,
+            show_photos,
+            size: ((b.width as f32).to_bits(), (b.height as f32).to_bits()),
+            dark,
         }
     }
+}
+
+/// Appends a filled axis-aligned rectangle: the cheapest thing a GPU renderer draws.
+fn bar(snap: &gtk::Snapshot, x: f32, y: f32, w: f32, h: f32, colour: &gdk::RGBA) {
+    snap.append_color(colour, &graphene::Rect::new(x, y, w, h));
+}
+
+/// All connector lines as one node. Orthogonal segments become plain rectangles (dashes as
+/// short ones); only the rare diagonal ghost link is a stroked path.
+fn lines_node(layout: &Layout, dark: bool) -> Option<gsk::RenderNode> {
+    let p = palette(dark);
+    let snap = gtk::Snapshot::new();
+    for line in &layout.lines {
+        let (dash, width, alpha): (&[f32], f32, f64) = match line.kind {
+            LineKind::Partner => (&[], 2.0, 1.0),
+            LineKind::ExPartner => (&[6.0, 4.0], 2.0, 0.8),
+            LineKind::Child => (&[], 1.5, 1.0),
+            LineKind::ChildOther => (&[4.0, 3.0], 1.5, 1.0),
+            LineKind::GhostLink => (&[2.0, 4.0], 1.0, 0.5),
+        };
+        let colour = with_alpha(&p.line, alpha);
+        for seg in line.points.windows(2) {
+            let ((x1, y1), (x2, y2)) = (
+                (seg[0].0 as f32, seg[0].1 as f32),
+                (seg[1].0 as f32, seg[1].1 as f32),
+            );
+            let horizontal = (y1 - y2).abs() < 0.01;
+            let vertical = (x1 - x2).abs() < 0.01;
+            if !horizontal && !vertical {
+                let b = gsk::PathBuilder::new();
+                b.move_to(x1, y1);
+                b.line_to(x2, y2);
+                let stroke = gsk::Stroke::new(width);
+                stroke.set_dash(dash);
+                snap.append_stroke(&b.to_path(), &stroke, &colour);
+                continue;
+            }
+            let half = width / 2.0;
+            let (start, end) = if horizontal {
+                (x1.min(x2), x1.max(x2))
+            } else {
+                (y1.min(y2), y1.max(y2))
+            };
+            // Overlap the ends by half the width so corners join cleanly.
+            let mut pieces = Vec::new();
+            if dash.is_empty() {
+                pieces.push((start - half, end + half));
+            } else {
+                let mut at = start;
+                let mut i = 0;
+                while at < end {
+                    let len = dash[i % dash.len()];
+                    if i % 2 == 0 {
+                        pieces.push((at, (at + len).min(end)));
+                    }
+                    at += len;
+                    i += 1;
+                }
+            }
+            for (a, b) in pieces {
+                if horizontal {
+                    bar(&snap, a, y1 - half, b - a, width, &colour);
+                } else {
+                    bar(&snap, x1 - half, a, width, b - a, &colour);
+                }
+            }
+        }
+    }
+    snap.to_node()
+}
+
+/// One person's box, drawn at the origin.
+fn box_node(
+    b: &PersonBox,
+    widget: &TreeCanvas,
+    dark: bool,
+    photos: &HashMap<Id, gdk::Texture>,
+    show_photos: bool,
+) -> Option<gsk::RenderNode> {
+    let p = palette(dark);
+    let snap = gtk::Snapshot::new();
+    let rect = graphene::Rect::new(0.0, 0.0, b.width as f32, b.height as f32);
+    let rounded = gsk::RoundedRect::from_rect(rect, 8.0);
+    snap.push_rounded_clip(&rounded);
+    snap.append_color(&box_fill(b, dark), &rect);
+    snap.pop();
+    let (border, bw) = if b.role == Role::Focus {
+        (p.accent, 3.0)
+    } else {
+        (p.border, 1.0)
+    };
+    snap.append_border(&rounded, &[bw; 4], &[border; 4]);
 
     let base_font = widget
         .pango_context()
@@ -519,11 +661,145 @@ fn build_tree(s: &State, widget: &TreeCanvas, dark: bool) -> Option<gsk::RenderN
         });
         d
     };
-    let name_font = font(13.5, true, false);
-    let small_font = font(11.5, false, false);
-    let label_font = font(11.5, false, true);
+    let text = if label_colour(&b.colour).is_some() {
+        rgb(0x1a1a1a)
+    } else {
+        p.text
+    };
+    let mut ty = 8.0;
+    if show_photos {
+        draw_photo(&snap, widget, photos, b, dark, &font(18.0, true, false));
+        ty += PHOTO_SPACE;
+    }
+    for (t, f, size, colour) in [
+        (&b.given, font(13.5, true, false), 13.5, text),
+        (&b.surname, font(13.5, true, false), 13.5, text),
+        (
+            &b.years,
+            font(11.5, false, false),
+            11.5,
+            if b.deceased { p.dim } else { text },
+        ),
+        (&b.label, font(11.5, false, true), 11.5, p.dim),
+    ] {
+        if !t.is_empty() {
+            let layout = widget.create_pango_layout(Some(t));
+            layout.set_font_description(Some(&f));
+            layout.set_width(((b.width - 12.0) * f64::from(pango::SCALE)) as i32);
+            layout.set_ellipsize(pango::EllipsizeMode::End);
+            layout.set_alignment(pango::Alignment::Center);
+            snap.save();
+            snap.translate(&graphene::Point::new(6.0, ty as f32));
+            snap.append_layout(&layout, &colour);
+            snap.restore();
+        }
+        ty += size + 5.0;
+    }
+    snap.to_node()
+}
 
-    for b in &s.layout.boxes {
+/// The round photo at the top of a box, or the person's initials when there is none.
+fn draw_photo(
+    snap: &gtk::Snapshot,
+    widget: &TreeCanvas,
+    photos: &HashMap<Id, gdk::Texture>,
+    b: &PersonBox,
+    dark: bool,
+    font: &pango::FontDescription,
+) {
+    let size = PHOTO_SIZE as f32;
+    let (left, top) = (((b.width - PHOTO_SIZE) / 2.0) as f32, 8.0);
+    let circle = graphene::Rect::new(left, top, size, size);
+    let rounded = gsk::RoundedRect::from_rect(circle, size / 2.0);
+    match b.photo.and_then(|m| photos.get(&m)) {
+        Some(texture) => {
+            // Cover the circle, cropping the longer side.
+            let (tw, th) = (texture.width() as f32, texture.height() as f32);
+            let scale = (size / tw).max(size / th);
+            let (w, h) = (tw * scale, th * scale);
+            let rect = graphene::Rect::new(left + (size - w) / 2.0, top + (size - h) / 2.0, w, h);
+            snap.push_rounded_clip(&rounded);
+            snap.append_texture(texture, &rect);
+            snap.pop();
+        }
+        None => {
+            snap.push_rounded_clip(&rounded);
+            snap.append_color(
+                &with_alpha(&rgb(0xffffff), if dark { 0.12 } else { 0.6 }),
+                &circle,
+            );
+            snap.pop();
+            let text = bloodline_core::svg::initials(b);
+            if !text.is_empty() {
+                let layout = widget.create_pango_layout(Some(&text));
+                layout.set_font_description(Some(font));
+                layout.set_width((PHOTO_SIZE * f64::from(pango::SCALE)) as i32);
+                layout.set_alignment(pango::Alignment::Center);
+                let (_, h) = layout.pixel_size();
+                snap.save();
+                snap.translate(&graphene::Point::new(left, top + (size - h as f32) / 2.0));
+                let colour = if dark { rgb(0xd0d0d0) } else { rgb(0x555555) };
+                snap.append_layout(&layout, &colour);
+                snap.restore();
+            }
+        }
+    }
+}
+
+/// Draws a frame: the cached lines and boxes, placed with the view transform. During the
+/// focus animation boxes move between their old and new places, which costs nothing extra.
+fn compose(s: &mut State, widget: &TreeCanvas, snapshot: &gtk::Snapshot, dark: bool) {
+    if s.lines.is_none() {
+        s.lines = crate::timed("build lines", || lines_node(&s.layout, dark));
+    }
+    let show_photos = s.layout.show_photos;
+    let keys: Vec<BoxKey> = s
+        .layout
+        .boxes
+        .iter()
+        .map(|b| BoxKey::new(b, show_photos, dark))
+        .collect();
+    let missing: Vec<usize> = (0..keys.len())
+        .filter(|i| !s.boxes.contains_key(&keys[*i]))
+        .collect();
+    if !missing.is_empty() {
+        let start = std::time::Instant::now();
+        for i in &missing {
+            if let Some(node) = box_node(&s.layout.boxes[*i], widget, dark, &s.photos, show_photos)
+            {
+                s.boxes.insert(keys[*i].clone(), node);
+            }
+        }
+        if crate::profiling() {
+            eprintln!(
+                "[profile] build {} boxes: {:.2} ms",
+                missing.len(),
+                start.elapsed().as_secs_f64() * 1000.0
+            );
+        }
+    }
+    // Forget boxes no longer needed once the cache grows well past the current view.
+    if s.boxes.len() > keys.len() * 4 + 64 {
+        let keep: std::collections::HashSet<&BoxKey> = keys.iter().collect();
+        s.boxes.retain(|k, _| keep.contains(k));
+    }
+
+    let progress = s.animation.as_ref().map_or(1.0, |a| ease(a.progress));
+    let (vx0, vy0) = s.to_world(0.0, 0.0);
+    let (vx1, vy1) = s.to_world(s.size.0, s.size.1);
+    snapshot.save();
+    snapshot.translate(&graphene::Point::new(s.offset.0 as f32, s.offset.1 as f32));
+    snapshot.scale(s.scale as f32, s.scale as f32);
+    if let Some(lines) = &s.lines {
+        if progress < 1.0 {
+            snapshot.push_opacity(progress);
+            snapshot.append_node(lines);
+            snapshot.pop();
+        } else {
+            snapshot.append_node(lines);
+        }
+    }
+    for (b, key) in s.layout.boxes.iter().zip(&keys) {
         let (mut x, mut y) = (b.x, b.y);
         let mut alpha = if b.role == Role::Ghost { 0.5 } else { 1.0 };
         if let Some(anim) = &s.animation {
@@ -535,115 +811,22 @@ fn build_tree(s: &State, widget: &TreeCanvas, dark: bool) -> Option<gsk::RenderN
                 None => alpha *= progress,
             }
         }
-        let rect = graphene::Rect::new(x as f32, y as f32, b.width as f32, b.height as f32);
-        let builder = gsk::PathBuilder::new();
-        builder.add_rounded_rect(&gsk::RoundedRect::from_rect(rect, 8.0));
-        let path = builder.to_path();
-        snap.append_fill(
-            &path,
-            gsk::FillRule::Winding,
-            &with_alpha(&box_fill(b, dark), alpha),
-        );
-        let (border, bw) = if b.role == Role::Focus {
-            (&p.accent, 3.0)
-        } else {
-            (&p.border, 1.0)
+        if x + b.width < vx0 || x > vx1 || y + b.height < vy0 || y > vy1 {
+            continue;
+        }
+        let Some(node) = s.boxes.get(key) else {
+            continue;
         };
-        snap.append_stroke(&path, &gsk::Stroke::new(bw), &with_alpha(border, alpha));
-
-        let text = if label_colour(&b.colour).is_some() {
-            rgb(0x1a1a1a)
+        snapshot.save();
+        snapshot.translate(&graphene::Point::new(x as f32, y as f32));
+        if alpha < 1.0 {
+            snapshot.push_opacity(alpha);
+            snapshot.append_node(node);
+            snapshot.pop();
         } else {
-            p.text
-        };
-        let mut ty = y + 8.0;
-        if s.layout.show_photos {
-            draw_photo(&snap, widget, s, b, x, y, alpha, dark, &name_font);
-            ty += PHOTO_SPACE;
+            snapshot.append_node(node);
         }
-        for (t, f, size, colour) in [
-            (&b.given, &name_font, 13.5, text),
-            (&b.surname, &name_font, 13.5, text),
-            (
-                &b.years,
-                &small_font,
-                11.5,
-                if b.deceased { p.dim } else { text },
-            ),
-            (&b.label, &label_font, 11.5, p.dim),
-        ] {
-            if !t.is_empty() {
-                let layout = widget.create_pango_layout(Some(t));
-                layout.set_font_description(Some(f));
-                layout.set_width(((b.width - 12.0) * f64::from(pango::SCALE)) as i32);
-                layout.set_ellipsize(pango::EllipsizeMode::End);
-                layout.set_alignment(pango::Alignment::Center);
-                snap.save();
-                snap.translate(&graphene::Point::new((x + 6.0) as f32, ty as f32));
-                snap.append_layout(&layout, &with_alpha(&colour, alpha));
-                snap.restore();
-            }
-            ty += size + 5.0;
-        }
+        snapshot.restore();
     }
-    snap.to_node()
-}
-
-/// The round photo at the top of a box, or the person's initials when there is none.
-#[allow(clippy::too_many_arguments)]
-fn draw_photo(
-    snap: &gtk::Snapshot,
-    widget: &TreeCanvas,
-    s: &State,
-    b: &PersonBox,
-    x: f64,
-    y: f64,
-    alpha: f64,
-    dark: bool,
-    font: &pango::FontDescription,
-) {
-    let size = PHOTO_SIZE as f32;
-    let (left, top) = ((x + (b.width - PHOTO_SIZE) / 2.0) as f32, (y + 8.0) as f32);
-    let circle = graphene::Rect::new(left, top, size, size);
-    let rounded = gsk::RoundedRect::from_rect(circle, size / 2.0);
-    match b.photo.and_then(|m| s.photos.get(&m)) {
-        Some(texture) => {
-            // Cover the circle, cropping the longer side.
-            let (tw, th) = (texture.width() as f32, texture.height() as f32);
-            let scale = (size / tw).max(size / th);
-            let (w, h) = (tw * scale, th * scale);
-            let rect = graphene::Rect::new(left + (size - w) / 2.0, top + (size - h) / 2.0, w, h);
-            snap.push_opacity(alpha);
-            snap.push_rounded_clip(&rounded);
-            snap.append_texture(texture, &rect);
-            snap.pop();
-            snap.pop();
-        }
-        None => {
-            let builder = gsk::PathBuilder::new();
-            builder.add_rounded_rect(&rounded);
-            let fill = rgb(0xffffff);
-            let a = if dark { 0.12 } else { 0.6 };
-            snap.append_fill(
-                &builder.to_path(),
-                gsk::FillRule::Winding,
-                &with_alpha(&fill, a * alpha),
-            );
-            let text = bloodline_core::svg::initials(b);
-            if !text.is_empty() {
-                let layout = widget.create_pango_layout(Some(&text));
-                let mut f = font.clone();
-                f.set_absolute_size(18.0 * f64::from(pango::SCALE));
-                layout.set_font_description(Some(&f));
-                layout.set_width((PHOTO_SIZE * f64::from(pango::SCALE)) as i32);
-                layout.set_alignment(pango::Alignment::Center);
-                let (_, h) = layout.pixel_size();
-                snap.save();
-                snap.translate(&graphene::Point::new(left, top + (size - h as f32) / 2.0));
-                let colour = if dark { rgb(0xd0d0d0) } else { rgb(0x555555) };
-                snap.append_layout(&layout, &with_alpha(&colour, alpha));
-                snap.restore();
-            }
-        }
-    }
+    snapshot.restore();
 }
