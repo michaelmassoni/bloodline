@@ -631,6 +631,20 @@ impl Tree {
             .find(|id| self.person(*id).is_some())
     }
 
+    /// Who the tree opens on: the default focus if they exist, otherwise the first living
+    /// person by id. `None` only for a tree with nobody in it.
+    pub fn start_person(&self) -> Option<Id> {
+        self.settings
+            .default_focus
+            .filter(|id| self.person(*id).is_some())
+            .or_else(|| self.living_people().next().map(|(id, _)| *id))
+    }
+
+    /// Whether anyone living has a profile photo. Apps show photos by default only then.
+    pub fn has_photos(&self) -> bool {
+        self.living_people().any(|(_, p)| p.photo.is_some())
+    }
+
     /// How siblings are ordered: birth date, then `birth_order`, then id. People without a
     /// birth date come after those with one.
     pub fn birth_key(&self, id: Id) -> (i64, i64, Id) {
@@ -708,4 +722,44 @@ pub(crate) fn sorted(mut ids: Vec<Id>) -> Vec<Id> {
     ids.sort();
     ids.dedup();
     ids
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::edit::{Clock, Editor, IdSource, Relative};
+    use crate::model::Timestamp;
+
+    fn editor() -> (Editor, super::Id) {
+        Editor::new_tree(
+            "Test",
+            IdSource::Sequential(0),
+            Clock::Stepping(Timestamp::from_millis(0)),
+        )
+    }
+
+    #[test]
+    fn start_person_is_the_default_focus() {
+        let (mut e, me) = editor();
+        e.add_relative(me, Relative::Parent, None).unwrap();
+        assert_eq!(e.tree().start_person(), Some(me));
+    }
+
+    #[test]
+    fn start_person_falls_back_to_the_first_living_person() {
+        let (mut e, me) = editor();
+        let mum = e.add_relative(me, Relative::Parent, None).unwrap();
+        e.delete_person(me).unwrap();
+        assert_eq!(e.tree().start_person(), Some(mum));
+        e.delete_person(mum).unwrap();
+        assert_eq!(e.tree().start_person(), None);
+    }
+
+    #[test]
+    fn has_photos_only_counts_living_people() {
+        let (e, me) = editor();
+        assert!(!e.tree().has_photos());
+        let mut tree = e.tree().clone();
+        tree.people.get_mut(&me).unwrap().photo = Some(me);
+        assert!(tree.has_photos());
+    }
 }

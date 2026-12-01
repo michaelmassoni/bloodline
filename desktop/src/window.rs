@@ -1155,22 +1155,13 @@ impl Ui {
     // ---- Documents ----------------------------------------------------------------------
 
     fn load(self: &Rc<Self>, editor: Editor, path: Option<PathBuf>) {
-        let focus = {
-            let t = editor.tree();
-            t.settings
-                .default_focus
-                .filter(|id| t.person(*id).is_some())
-                .or_else(|| t.living_people().next().map(|(id, _)| *id))
-        };
+        let focus = editor.tree().start_person();
         if let Some(p) = &path {
             remember(p);
         }
         {
             let mut st = self.state.borrow_mut();
-            st.show_photos = editor
-                .tree()
-                .living_people()
-                .any(|(_, p)| p.photo.is_some());
+            st.show_photos = editor.tree().has_photos();
             // The version just read is in sync with the file: it is the base for later merges.
             let fingerprint = path.as_deref().and_then(sync::fingerprint_of);
             let base = path.as_ref().map(|_| editor.tree().clone());
