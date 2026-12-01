@@ -33,3 +33,7 @@ result-*
 .direnv/
 
 .DS_Store
+
+# Maintainer-only notes, kept out of the public repository
+/CLAUDE.md
+/docs/decisions.md

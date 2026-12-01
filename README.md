@@ -93,9 +93,8 @@ nix develop -c cargo run -p bloodline-cli -- --help  # the command-line tool
 ```
 
 A Rust core (`core/`) holds the model, file format, relationships, layout and import/export. The
-GTK app (`desktop/`) only draws what the core gives it. Project conventions are in
-[CLAUDE.md](CLAUDE.md). The file format, relationship and layout specs are in [docs/](docs), and
-decisions and their reasons are in [docs/decisions.md](docs/decisions.md).
+GTK app (`desktop/`) only draws what the core gives it. The file format,
+relationship and layout specs are in [docs/](docs).
 
 ## Contributing
 

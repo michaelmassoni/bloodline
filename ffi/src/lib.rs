@@ -2,7 +2,7 @@
 //!
 //! One [`Session`] per open file wraps the core's `Editor`. Kotlin passes ids as strings and gets
 //! flat records back (a laid-out tree, box by box), so every rule stays in the core and Kotlin
-//! only draws. See `docs/decisions.md` ("milestone 6").
+//! only draws.
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
