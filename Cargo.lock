@@ -87,7 +87,7 @@ dependencies = [
 
 [[package]]
 name = "bloodline-cli"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "anyhow",
  "bloodline-core",
@@ -96,7 +96,7 @@ dependencies = [
 
 [[package]]
 name = "bloodline-core"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "image",
  "jiff",
@@ -110,7 +110,7 @@ dependencies = [
 
 [[package]]
 name = "bloodline-desktop"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "bloodline-core",
  "cairo-rs",

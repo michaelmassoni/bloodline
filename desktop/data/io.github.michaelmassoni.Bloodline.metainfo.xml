@@ -45,6 +45,15 @@
     <color type="primary" scheme_preference="dark">#7a1220</color>
   </branding>
   <releases>
+    <release version="1.0.2" date="2026-12-02" type="stable">
+      <description>
+        <ul>
+          <li>Partners are spaced further apart, so the line between them is clearly visible</li>
+          <li>Current partners, former partners and parent–child links are drawn with distinct lines</li>
+          <li>Lines from different families no longer cross in most trees</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.0.1" date="2026-12-01" type="stable">
       <description>
         <ul>
