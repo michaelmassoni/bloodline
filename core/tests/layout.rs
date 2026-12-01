@@ -253,3 +253,57 @@ fn labels_stay_relative_to_me() {
     assert_eq!(find(&l, f.id("Me")).label, "you");
     assert_eq!(find(&l, f.id("Don")).label, "father");
 }
+
+/// Nobody is drawn between two partners who are someone's parents in the view, so the line to
+/// their children always starts between them.
+fn check_parent_couples(l: &Layout, tree: &bloodline_core::Tree) {
+    for a in l.boxes.iter().filter(|b| b.role == Role::Ancestor) {
+        for (_, p) in tree.partnerships_of(a.person) {
+            let Some(other) = p.other(a.person) else {
+                continue;
+            };
+            let Some(b) = l
+                .box_of(other)
+                .filter(|b| b.role == Role::Ancestor && b.y == a.y)
+            else {
+                continue;
+            };
+            let (lo, hi) = (a.x.min(b.x), a.x.max(b.x));
+            if let Some(between) = l.boxes.iter().find(|c| c.y == a.y && c.x > lo && c.x < hi) {
+                panic!(
+                    "{} is drawn between partners {} and {}",
+                    tree.people[&between.person].display_name(),
+                    tree.people[&a.person].display_name(),
+                    tree.people[&other].display_name()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn nobody_between_parent_couples() {
+    let f = fixture();
+    let tree = f.e.tree();
+    for others in 0..=3 {
+        let opts = LayoutOptions {
+            others,
+            parents: 4,
+            ..LayoutOptions::default()
+        };
+        for (&id, _) in tree.living_people() {
+            check_parent_couples(&layout(tree, id, &opts), tree);
+        }
+    }
+    for seed in 1..=40 {
+        let (e, people) = random_tree(seed, 60);
+        for (i, &focus) in people.iter().enumerate().step_by(5) {
+            let opts = LayoutOptions {
+                parents: 3,
+                others: (i % 3) as u8,
+                ..LayoutOptions::default()
+            };
+            check_parent_couples(&layout(e.tree(), focus, &opts), e.tree());
+        }
+    }
+}

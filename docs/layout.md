@@ -62,14 +62,12 @@ The tree is laid out in two halves that share F's row.
    as a tidy tree (Reingold–Tilford with Walker's linear-time improvements): it places subtrees
    left to right, pushes each one against the right contour of the previous, and centres parents
    over their children.
-2. **Up half:** a tree growing upward. The father's side is placed as close to centred over
-   the children as the contours allow, but may only move left; the mother's side sits right
-   beside him where there is room, and may only move right. Neither side is ever pushed into
-   boxes already placed. Each ancestor couple sits above their child on the
-   direct line. Collateral siblings sit beside that child (older to the left, younger to the
-   right, by the birth sort key), each with their own small down-tree of `others − 1`
-   generations. Father's side goes to the left and mother's side to the right; for same-sex or
-   unknown-gender parents, the parent with the lower uuid goes to the left.
+2. **Up half:** a tree growing upward. Each side of the family keeps all its relatives on its own outer side:
+   within the father's ancestry everything (his siblings, cousins, his parents' other
+   families) is placed left of the children, within the mother's everything goes right, and at
+   the focus person the father's side goes left and the mother's right. Sides are placed as
+   close to centred as the contours allow but only ever move outwards, so nobody is drawn
+   between a couple whose children are shown, and their line always starts between them.
 3. **Join:** align both halves on F's box, then shift the up half's collateral subtrees apart
    wherever their contours collide with the down half's on F's row.
 4. **Normalise:** translate so `bounds` starts at (0, 0), and route connectors as orthogonal
