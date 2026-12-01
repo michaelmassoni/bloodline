@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 
 use bloodline_core::edit::{Clock, Editor, IdSource, Relative};
 use bloodline_core::layout::{
-    BOX_WIDTH, Fill, Layout, LayoutOptions, LineKind, PARTNER_GAP, PersonBox, Role, box_names,
-    fill, grey_out, layout,
+    BOX_WIDTH, Fill, Layout, LayoutOptions, LineKind, PARTNER_GAP, PersonBox, Role, SIBLING_GAP,
+    box_names, fill, grey_out, layout,
 };
 use bloodline_core::model::{
     ColourBy, Gender, Id, NameSettings, NameShow, ParentKind, Person, Timestamp,
@@ -39,7 +39,7 @@ fn check_properties(l: &Layout, focus: Id) {
         for b in &l.boxes[i + 1..] {
             if a.y == b.y {
                 assert!(
-                    (a.x - b.x).abs() >= BOX_WIDTH + PARTNER_GAP - 0.001,
+                    (a.x - b.x).abs() >= BOX_WIDTH + SIBLING_GAP.min(PARTNER_GAP) - 0.001,
                     "overlap: {} at {} and {} at {}",
                     a.person,
                     a.x,
@@ -471,4 +471,47 @@ fn deceased_boxes_are_greyed() {
     f.e.update_settings(s).unwrap();
     let l = layout(f.e.tree(), ann, &LayoutOptions::default());
     assert!(!find(&l, ann).greyed(), "the deceased fill is grey already");
+}
+
+/// Places where one family's child line crosses another's: a horizontal run passing through the
+/// inside of a vertical one.
+fn crossings(l: &Layout) -> usize {
+    let segs: Vec<((f64, f64), (f64, f64))> = l
+        .lines
+        .iter()
+        .filter(|c| matches!(c.kind, LineKind::Child | LineKind::ChildOther) && c.points.len() == 2)
+        .map(|c| (c.points[0], c.points[1]))
+        .collect();
+    let inside = |v: f64, a: f64, b: f64| v > a.min(b) + 0.5 && v < a.max(b) - 0.5;
+    let mut n = 0;
+    for h in segs.iter().filter(|s| (s.0.1 - s.1.1).abs() < 0.001) {
+        for v in segs.iter().filter(|s| (s.0.0 - s.1.0).abs() < 0.001) {
+            if inside(v.0.0, h.0.0, h.1.0) && inside(h.0.1, v.0.1, v.1.1) {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
+#[test]
+fn child_lines_do_not_cross() {
+    // The fixture has a son with an ex-partner and a wife whose children spread wide (Albert,
+    // Olive and Betty): their rail used to run across the ex-partner's drop.
+    let f = fixture();
+    let tree = f.e.tree();
+    // With two generations of other relatives, cousins' families can still interleave in the
+    // up half (a placement limit, not a routing one).
+    for others in 0..=1 {
+        let opts = LayoutOptions {
+            others,
+            ..LayoutOptions::default()
+        };
+        for &id in tree.people.keys() {
+            let l = layout(tree, id, &opts);
+            let n = crossings(&l);
+            let who = tree.people[&id].display_name();
+            assert_eq!(n, 0, "{n} crossings from {who} with others {others}");
+        }
+    }
 }

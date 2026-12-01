@@ -3,7 +3,7 @@
 use std::fmt::Write;
 
 use crate::file::Document;
-use crate::layout::{Layout, LineKind, Role};
+use crate::layout::{Layout, Role};
 use crate::layout::{PHOTO_SIZE, PHOTO_SPACE, PersonBox};
 
 const PAD: f64 = 24.0;
@@ -39,13 +39,14 @@ pub fn render(layout: &Layout, document: Option<&Document>) -> String {
     let _ = writeln!(s, r#"<g transform="translate({PAD} {PAD})">"#);
 
     for line in &layout.lines {
-        let (stroke, dash, width) = match line.kind {
-            LineKind::Partner => ("#555", "", 2.0),
-            LineKind::ExPartner => ("#999", "6 4", 2.0),
-            LineKind::Child => ("#555", "", 1.5),
-            LineKind::ChildOther => ("#555", "4 3", 1.5),
-            LineKind::GhostLink => ("#bbb", "2 4", 1.0),
-        };
+        let st = line.kind.stroke();
+        let (width, opacity) = (st.width, st.opacity);
+        let dash = st
+            .dash
+            .iter()
+            .map(f64::to_string)
+            .collect::<Vec<_>>()
+            .join(" ");
         let points: Vec<String> = line
             .points
             .iter()
@@ -58,7 +59,7 @@ pub fn render(layout: &Layout, document: Option<&Document>) -> String {
         };
         let _ = writeln!(
             s,
-            r#"<polyline points="{}" fill="none" stroke="{stroke}" stroke-width="{width}"{dash}/>"#,
+            r##"<polyline points="{}" fill="none" stroke="#555" stroke-opacity="{opacity}" stroke-width="{width}"{dash}/>"##,
             points.join(" ")
         );
     }
