@@ -17,7 +17,7 @@ pub const BOX_HEIGHT_WITH_LABEL: f64 = 88.0;
 pub const PHOTO_SPACE: f64 = 60.0;
 pub const PHOTO_SIZE: f64 = 52.0;
 pub const SIBLING_GAP: f64 = 16.0;
-pub const PARTNER_GAP: f64 = 8.0;
+pub const PARTNER_GAP: f64 = 24.0;
 pub const GENERATION_GAP: f64 = 56.0;
 /// A child line within this distance of its parents' drop is drawn straight down from the drop.
 const SNAP: f64 = 12.0;
@@ -137,6 +137,35 @@ pub enum LineKind {
     /// A non-kinship parent-child line (step, foster …), drawn dashed.
     ChildOther,
     GhostLink,
+}
+
+/// How a line is drawn, so every app and export agrees (`layout.md`). Apps pick the colour.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Stroke {
+    pub width: f64,
+    /// Dash and gap lengths; empty for a solid line.
+    pub dash: &'static [f64],
+    /// Applied to the app's line colour.
+    pub opacity: f64,
+}
+
+impl LineKind {
+    pub fn stroke(self) -> Stroke {
+        let (width, dash, opacity): (f64, &'static [f64], f64) = match self {
+            // Couples are joined by a heavy line, broken once they have parted; parents and
+            // children by a light one, dashed for step, foster and other non-kinship links.
+            LineKind::Partner => (3.0, &[], 1.0),
+            LineKind::ExPartner => (3.0, &[5.0, 4.0], 0.7),
+            LineKind::Child => (1.5, &[], 1.0),
+            LineKind::ChildOther => (1.5, &[4.0, 3.0], 1.0),
+            LineKind::GhostLink => (1.0, &[2.0, 4.0], 0.5),
+        };
+        Stroke {
+            width,
+            dash,
+            opacity,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -927,8 +956,8 @@ fn finish(tree: &Tree, focus: Id, opts: &LayoutOptions, block: Block) -> Layout 
         .collect();
 
     let mut lines = Vec::new();
-    // Horizontal rails already drawn, as (y, left, right), so overlapping ones can be staggered.
-    let mut rails: Vec<(f64, f64, f64)> = Vec::new();
+    // Child lines, family by family, drawn once every rail can be placed.
+    let mut pending: Vec<Sibship> = Vec::new();
     let mid_y = |b: &PersonBox| b.y + b.height / 2.0;
     for rel in &block.rels {
         match rel {
@@ -987,35 +1016,40 @@ fn finish(tree: &Tree, focus: Id, opts: &LayoutOptions, block: Block) -> Layout 
                     }
                     let lo = xs.iter().copied().fold(ax, f64::min);
                     let hi = xs.iter().copied().fold(ax, f64::max);
-                    let rail = [0.0, -8.0, 8.0, -16.0, 16.0]
-                        .iter()
-                        .map(|d| base + d)
-                        .find(|y| {
-                            !rails.iter().any(|(ry, rl, rh)| {
-                                (ry - y).abs() < 0.5 && lo < rh + 4.0 && hi > rl - 4.0
-                            })
-                        })
-                        .unwrap_or(base);
-                    rails.push((rail, lo, hi));
-                    lines.push(Connector {
+                    pending.push(Sibship {
                         kind,
-                        points: vec![(ax, ay), (ax, rail)],
+                        drop: (ax, ay),
+                        xs,
+                        lo,
+                        hi,
+                        base,
+                        child_top,
                     });
-                    if hi > lo {
-                        lines.push(Connector {
-                            kind,
-                            points: vec![(lo, rail), (hi, rail)],
-                        });
-                    }
-                    for x in xs {
-                        lines.push(Connector {
-                            kind,
-                            points: vec![(x, rail), (x, child_top)],
-                        });
-                    }
                 }
             }
         }
+    }
+    // Rails go in widest first, each at the level that crosses the fewest lines already drawn:
+    // a family whose rail runs past a neighbouring family's drop sits below it.
+    pending.sort_by(|a, b| (b.hi - b.lo).total_cmp(&(a.hi - a.lo)));
+    // Only lines into the same row of children, and near this family, can meet its lines.
+    let mut drawn: BTreeMap<i64, Segments> = BTreeMap::new();
+    for s in pending {
+        let row = drawn.entry(s.child_top.round() as i64).or_default();
+        let near = row.near(s.lo - SIBLING_GAP, s.hi + SIBLING_GAP);
+        let rail = [0.0, -8.0, 8.0, -16.0, 16.0]
+            .iter()
+            .map(|d| s.base + d)
+            .min_by_key(|&y| near.conflicts(&s.segments(y)))
+            .unwrap_or(s.base);
+        let segs = s.segments(rail);
+        for &(a, b) in &segs {
+            lines.push(Connector {
+                kind: s.kind,
+                points: vec![a, b],
+            });
+        }
+        row.0.extend(segs);
     }
 
     // Secondary parent sets, when both ends are on screen.
@@ -1066,6 +1100,77 @@ fn finish(tree: &Tree, focus: Id, opts: &LayoutOptions, block: Block) -> Layout 
         width,
         height: height_total,
         show_photos: opts.show_photos,
+    }
+}
+
+type Segment = ((f64, f64), (f64, f64));
+
+/// One family's children of one kind (kinship or not), waiting for their rail's height.
+struct Sibship {
+    kind: LineKind,
+    /// Where the line leaves the parents.
+    drop: (f64, f64),
+    /// Where each child's line meets them, left to right.
+    xs: Vec<f64>,
+    lo: f64,
+    hi: f64,
+    /// The rail's default height, halfway between the rows.
+    base: f64,
+    child_top: f64,
+}
+
+impl Sibship {
+    /// The drop, the rail and the line down to each child, with the rail at `rail`.
+    fn segments(&self, rail: f64) -> Vec<Segment> {
+        let (ax, ay) = self.drop;
+        let mut out = vec![((ax, ay), (ax, rail))];
+        if self.hi > self.lo {
+            out.push(((self.lo, rail), (self.hi, rail)));
+        }
+        out.extend(self.xs.iter().map(|&x| ((x, rail), (x, self.child_top))));
+        out
+    }
+}
+
+/// Child line segments already drawn, each horizontal or vertical.
+#[derive(Default)]
+struct Segments(Vec<Segment>);
+
+impl Segments {
+    /// The segments reaching into the band from `lo` to `hi` across.
+    fn near(&self, lo: f64, hi: f64) -> Segments {
+        Segments(
+            self.0
+                .iter()
+                .filter(|s| s.0.0.max(s.1.0) >= lo && s.0.0.min(s.1.0) <= hi)
+                .copied()
+                .collect(),
+        )
+    }
+
+    /// How many times `new` crosses or runs along the drawn lines.
+    fn conflicts(&self, new: &[Segment]) -> usize {
+        let horizontal = |s: &Segment| (s.0.1 - s.1.1).abs() < 0.5;
+        let within = |v: f64, a: f64, b: f64| v > a.min(b) + 0.5 && v < a.max(b) - 0.5;
+        let crosses =
+            |h: &Segment, v: &Segment| within(v.0.0, h.0.0, h.1.0) && within(h.0.1, v.0.1, v.1.1);
+        let mut n = 0;
+        for a in new {
+            for b in &self.0 {
+                n += match (horizontal(a), horizontal(b)) {
+                    (true, false) => usize::from(crosses(a, b)),
+                    (false, true) => usize::from(crosses(b, a)),
+                    // Two rails on one level that overlap or nearly meet read as one.
+                    (true, true) => usize::from(
+                        (a.0.1 - b.0.1).abs() < 0.5
+                            && a.0.0.min(a.1.0) < b.0.0.max(b.1.0) + SIBLING_GAP
+                            && a.0.0.max(a.1.0) > b.0.0.min(b.1.0) - SIBLING_GAP,
+                    ),
+                    (false, false) => 0,
+                };
+            }
+        }
+        n
     }
 }
 

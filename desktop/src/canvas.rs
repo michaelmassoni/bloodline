@@ -13,7 +13,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 use adw::subclass::prelude::*;
 use bloodline_core::Id;
-use bloodline_core::layout::{Fill, Layout, LineKind, PHOTO_SIZE, PHOTO_SPACE, PersonBox, Role};
+use bloodline_core::layout::{Fill, Layout, PHOTO_SIZE, PHOTO_SPACE, PersonBox, Role};
 use gtk::{gdk, glib, graphene, gsk, pango};
 
 const ANIMATION_US: f64 = 260_000.0;
@@ -540,14 +540,11 @@ fn lines_node(layout: &Layout, dark: bool) -> Option<gsk::RenderNode> {
     let p = palette(dark);
     let snap = gtk::Snapshot::new();
     for line in &layout.lines {
-        let (dash, width, alpha): (&[f32], f32, f64) = match line.kind {
-            LineKind::Partner => (&[], 2.0, 1.0),
-            LineKind::ExPartner => (&[6.0, 4.0], 2.0, 0.8),
-            LineKind::Child => (&[], 1.5, 1.0),
-            LineKind::ChildOther => (&[4.0, 3.0], 1.5, 1.0),
-            LineKind::GhostLink => (&[2.0, 4.0], 1.0, 0.5),
-        };
-        let colour = with_alpha(&p.line, alpha);
+        let st = line.kind.stroke();
+        let dash: Vec<f32> = st.dash.iter().map(|&d| d as f32).collect();
+        let dash = dash.as_slice();
+        let width = st.width as f32;
+        let colour = with_alpha(&p.line, st.opacity);
         for seg in line.points.windows(2) {
             let ((x1, y1), (x2, y2)) = (
                 (seg[0].0 as f32, seg[0].1 as f32),

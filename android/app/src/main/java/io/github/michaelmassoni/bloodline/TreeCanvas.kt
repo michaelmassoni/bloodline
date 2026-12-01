@@ -50,7 +50,6 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.sp
 import io.github.michaelmassoni.bloodline.core.BoxFill
 import io.github.michaelmassoni.bloodline.core.BoxRole
-import io.github.michaelmassoni.bloodline.core.LineStyle
 import io.github.michaelmassoni.bloodline.core.PersonBox
 import io.github.michaelmassoni.bloodline.core.TreeLayout
 import io.github.michaelmassoni.bloodline.core.greyOut
@@ -209,13 +208,10 @@ private val SIZES = sizes()
 private fun DrawScope.drawLines(layout: TreeLayout, p: Palette) {
     for (line in layout.lines) {
         if (line.points.size < 2) continue
-        val (dash, width, alpha) = when (line.style) {
-            LineStyle.PARTNER -> Triple(null, 2f, 1f)
-            LineStyle.EX_PARTNER -> Triple(floatArrayOf(6f, 4f), 2f, 0.8f)
-            LineStyle.CHILD -> Triple(null, 1.5f, 1f)
-            LineStyle.CHILD_OTHER -> Triple(floatArrayOf(4f, 3f), 1.5f, 1f)
-            LineStyle.GHOST_LINK -> Triple(floatArrayOf(2f, 4f), 1f, 0.5f)
-        }
+        // The core decides how each kind of line looks (layout.md).
+        val dash = line.dash.takeIf { it.isNotEmpty() }?.map { it.toFloat() }?.toFloatArray()
+        val width = line.width.toFloat()
+        val alpha = line.opacity.toFloat()
         val path = Path().apply {
             moveTo(line.points[0].x.toFloat(), line.points[0].y.toFloat())
             for (pt in line.points.drop(1)) lineTo(pt.x.toFloat(), pt.y.toFloat())

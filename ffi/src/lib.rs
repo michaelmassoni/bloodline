@@ -96,6 +96,11 @@ pub struct Point {
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct Line {
     pub style: LineStyle,
+    /// How to draw it, from the core (`layout.md`): width, dash and gap lengths (empty when
+    /// solid), and the opacity to apply to the app's line colour.
+    pub width: f64,
+    pub dash: Vec<f64>,
+    pub opacity: f64,
     pub points: Vec<Point>,
 }
 
@@ -267,6 +272,9 @@ fn convert(l: layout::Layout) -> TreeLayout {
             .lines
             .into_iter()
             .map(|c| Line {
+                width: c.kind.stroke().width,
+                dash: c.kind.stroke().dash.to_vec(),
+                opacity: c.kind.stroke().opacity,
                 style: match c.kind {
                     LineKind::Partner => LineStyle::Partner,
                     LineKind::ExPartner => LineStyle::ExPartner,
@@ -333,6 +341,19 @@ mod tests {
         assert_eq!(grey_out(0x808080), 0x808080);
         assert!(l.lines.iter().any(|x| x.style == LineStyle::Partner));
         assert!(l.lines.iter().any(|x| x.style == LineStyle::Child));
+        let partner = l
+            .lines
+            .iter()
+            .find(|x| x.style == LineStyle::Partner)
+            .unwrap();
+        assert!(
+            partner.width
+                > l.lines
+                    .iter()
+                    .find(|x| x.style == LineStyle::Child)
+                    .unwrap()
+                    .width
+        );
     }
 
     #[test]
