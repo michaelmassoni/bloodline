@@ -53,6 +53,7 @@ import io.github.michaelmassoni.bloodline.core.BoxRole
 import io.github.michaelmassoni.bloodline.core.LineStyle
 import io.github.michaelmassoni.bloodline.core.PersonBox
 import io.github.michaelmassoni.bloodline.core.TreeLayout
+import io.github.michaelmassoni.bloodline.core.greyOut
 import io.github.michaelmassoni.bloodline.core.sizes
 import kotlinx.coroutines.launch
 
@@ -188,16 +189,17 @@ private val DarkPalette = Palette(
 private fun rgb(hex: UInt) = Color(0xFF000000.toInt() or hex.toInt())
 
 private fun boxFill(b: PersonBox, p: Palette): Color {
-    if (!p.dark) return rgb(b.lightRgb)
-    return when (val f = b.fill) {
-        BoxFill.Female -> rgb(0x4d3440u)
-        BoxFill.Male -> rgb(0x2f3d50u)
-        BoxFill.OtherGender -> rgb(0x3f3552u)
-        BoxFill.UnknownGender, BoxFill.Plain -> rgb(0x3a3a3au)
-        BoxFill.Living -> rgb(0x2f4630u)
-        BoxFill.Deceased -> rgb(0x403d39u)
-        is BoxFill.Label -> rgb(f.rgb)
+    val fill = if (!p.dark) b.lightRgb else when (val f = b.fill) {
+        BoxFill.Female -> 0x4d3440u
+        BoxFill.Male -> 0x2f3d50u
+        BoxFill.OtherGender -> 0x3f3552u
+        BoxFill.UnknownGender, BoxFill.Plain -> 0x3a3a3au
+        BoxFill.Living -> 0x2f4630u
+        BoxFill.Deceased -> 0x403d39u
+        is BoxFill.Label -> f.rgb
     }
+    // Deceased people are greyed out, as the core says (layout.md).
+    return rgb(if (b.greyed) greyOut(fill) else fill)
 }
 
 // ---- Drawing -----------------------------------------------------------------------------------

@@ -68,6 +68,8 @@ pub struct PersonBox {
     pub years: String,
     pub label: String,
     pub deceased: bool,
+    /// Whether to draw the fill through [`grey_out`]: deceased people (`layout.md`).
+    pub greyed: bool,
     pub fill: BoxFill,
     /// The fill on a light background (the light theme and print).
     pub light_rgb: u32,
@@ -119,6 +121,12 @@ pub fn sizes() -> Sizes {
         photo_space: layout::PHOTO_SPACE,
         photo_size: layout::PHOTO_SIZE,
     }
+}
+
+/// A deceased person's box fill, from their fill in either palette.
+#[uniffi::export]
+pub fn grey_out(rgb: u32) -> u32 {
+    layout::grey_out(rgb)
 }
 
 /// An open tree.
@@ -222,6 +230,7 @@ fn convert(l: layout::Layout) -> TreeLayout {
             .boxes
             .into_iter()
             .map(|b| PersonBox {
+                greyed: b.greyed(),
                 person: b.person.to_string(),
                 x: b.x,
                 y: b.y,
@@ -292,6 +301,9 @@ mod tests {
         p.name.surname = "Lee".into();
         e.update_person(me, p).unwrap();
         let mum = e.add_relative(me, Relative::Parent, None).unwrap();
+        let mut m = e.tree().people[&mum].clone();
+        m.deceased = true;
+        e.update_person(mum, m).unwrap();
         e.add_relative(me, Relative::Partner { current: true }, None)
             .unwrap();
         (file::to_bytes(e.document()).unwrap(), me, mum)
@@ -311,7 +323,14 @@ mod tests {
         let focus = l.boxes.iter().find(|b| b.role == BoxRole::Focus).unwrap();
         assert_eq!(focus.person, me.to_string());
         assert_eq!(focus.name_lines.join(" ").trim(), "Ann Lee");
-        assert!(l.boxes.iter().any(|b| b.person == mum.to_string()));
+        assert!(!focus.greyed);
+        let m = l
+            .boxes
+            .iter()
+            .find(|b| b.person == mum.to_string())
+            .unwrap();
+        assert!(m.greyed && m.deceased);
+        assert_eq!(grey_out(0x808080), 0x808080);
         assert!(l.lines.iter().any(|x| x.style == LineStyle::Partner));
         assert!(l.lines.iter().any(|x| x.style == LineStyle::Child));
     }

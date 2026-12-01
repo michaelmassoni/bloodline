@@ -54,6 +54,10 @@ its colour. The core works both out, so every app and export agrees:
 
   Apps map the gender, living, deceased and plain fills to their own light and dark palettes.
   Colour labels are drawn as given, with dark text.
+- **Deceased people** are greyed out, as in Family Echo: apps pass their box fill (from either
+  palette, colour labels included) through the core's `PersonBox::shade`, which keeps a fifth of
+  the colour (`grey_out`) when `PersonBox::greyed`. Under `colourBy: living` the deceased fill
+  is grey already, so it is left alone.
 
 ## What is shown (Family Echo's "partial" view)
 
@@ -97,7 +101,10 @@ The tree is laid out in two halves that share F's row.
    wherever their contours collide with the down half's on F's row.
 4. **Normalise:** translate so `bounds` starts at (0, 0), and route connectors as orthogonal
    polylines: partner bars at mid-box height, child lines dropping from the bar's midpoint to a
-   sibling rail, then down to each child.
+   sibling rail, then down to each child. A child whose centre is within 12 of the drop is
+   joined straight down from the drop (still inside their box), so a few units of offset never
+   shows as a kink or as two lines side by side. In the up half the gap between the two parents
+   is the partner gap, not the sibling gap, so the drop sits over the child.
 
 **Ordering is fully deterministic:**
 - siblings by sort key, then `birthOrder`, then uuid;
