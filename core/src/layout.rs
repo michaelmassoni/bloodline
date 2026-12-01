@@ -462,38 +462,62 @@ impl Builder<'_> {
         parents: Vec<Id>,
         row: i32,
         gens: u8,
+        outer: Side,
     ) -> Block {
         let head_idx: Vec<usize> = heads.iter().map(|(h, _)| *h).collect();
         let centre = group.centre_of(&head_idx);
-        let mut pidx = Vec::new();
-        // The group stays where it is (so the focus stays put). Each parent's side is placed
-        // as close to centred over the children as possible without overlapping anything
-        // already placed: the left parent's side can only move left, the right one's right.
-        for (i, parent) in parents.iter().enumerate() {
-            let side = if i == 0 { Side::Left } else { Side::Right };
-            let co_parent = parents.iter().copied().find(|p| p != parent);
-            let (mut b, idx) = self.with_relatives(*parent, row, gens - 1, side, co_parent);
+        // Build both sides first (left parent first, so who is drawn and who is a ghost doesn't
+        // depend on the placement order below).
+        let mut built: Vec<Option<(Block, usize)>> = parents
+            .iter()
+            .enumerate()
+            .map(|(i, parent)| {
+                let side = if i == 0 { Side::Left } else { Side::Right };
+                let co_parent = parents.iter().copied().find(|p| p != parent);
+                Some(self.with_relatives(*parent, row, gens - 1, side, co_parent))
+            })
+            .collect();
+        // The group stays where it is (so the focus stays put). Each parent's side is placed as
+        // close to centred over the children as it can be without overlapping anything already
+        // placed, and only ever moves outwards: within the father's side of the family
+        // (`outer` Left) everything goes left of the children, within the mother's everything
+        // goes right, and at the focus person the father's side goes left and the mother's
+        // right. So nobody ends up between a couple, and their line to the children stays
+        // clear.
+        let two = parents.len() == 2;
+        let order: &[usize] = match (outer, two) {
+            (_, false) => &[0],
+            (Side::Left, true) => &[1, 0],
+            _ => &[0, 1],
+        };
+        let mut pidx = vec![0; parents.len()];
+        let mut placed_x: Vec<Option<f64>> = vec![None; parents.len()];
+        for &i in order {
+            let (mut b, idx) = built[i].take().expect("built once");
             let x = b.boxes[idx].x;
-            let dx = match (side, parents.len()) {
-                (Side::Left, 1) => {
-                    let want = centre - BOX_WIDTH / 2.0 - x;
-                    want.min(max_left_shift(&group, &b))
-                }
-                (Side::Left, _) => {
-                    let want = centre - PARTNER_GAP / 2.0 - BOX_WIDTH - x;
-                    want.min(max_left_shift(&group, &b))
-                }
-                _ => {
-                    // Beside the first parent, which may have been pushed off centre.
-                    let first = pidx.first().map(|&i: &usize| group.boxes[i].x + BOX_WIDTH);
-                    let want = first.map_or(centre, |f| f.min(centre - PARTNER_GAP / 2.0))
-                        + PARTNER_GAP
-                        - x;
-                    want.max(min_right_shift(&group, &b))
+            let other = if two { placed_x[1 - i] } else { None };
+            let target = match (two, i, other) {
+                (false, _, _) => centre - BOX_WIDTH / 2.0,
+                (true, 0, None) => centre - PARTNER_GAP / 2.0 - BOX_WIDTH,
+                (true, 0, Some(rx)) => rx - PARTNER_GAP - BOX_WIDTH,
+                (true, _, None) => centre + PARTNER_GAP / 2.0,
+                (true, _, Some(lx)) => {
+                    (lx + BOX_WIDTH).min(centre - PARTNER_GAP / 2.0) + PARTNER_GAP
                 }
             };
+            let leftwards = match outer {
+                Side::Left => true,
+                Side::Right => false,
+                Side::ByAge => i == 0,
+            };
+            let dx = if leftwards {
+                (target - x).min(max_left_shift(&group, &b))
+            } else {
+                (target - x).max(min_right_shift(&group, &b))
+            };
             b.shift(dx);
-            pidx.push(idx + group.absorb(b));
+            placed_x[i] = Some(x + dx);
+            pidx[i] = idx + group.absorb(b);
         }
         if pidx.len() == 2 {
             let current = self
@@ -649,7 +673,7 @@ impl Builder<'_> {
             let off = group.append(b, SIBLING_GAP);
             heads.push((h + off, *k));
         }
-        let block = self.add_ancestors(group, heads, parents, row - 1, gens);
+        let block = self.add_ancestors(group, heads, parents, row - 1, gens, side);
         (block, me)
     }
 }
