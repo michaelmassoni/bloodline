@@ -1,0 +1,18 @@
+[package]
+name = "bloodline-cli"
+description = "Command-line tool for inspecting, importing and rendering Bloodline files"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "bloodline"
+path = "src/main.rs"
+
+[dependencies]
+bloodline-core = { path = "../core" }
+
+[lints]
+workspace = true

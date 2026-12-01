@@ -1,0 +1,35 @@
+# Personal family data (real exports used for testing). Never commit.
+/private/
+*.bloodline
+!/core/tests/fixtures/**/*.bloodline
+
+# Rust
+/target/
+
+# Gradle / Android (android/ arrives in milestone 6)
+.gradle/
+.kotlin/
+build/
+local.properties
+.android/
+*.apk
+*.aab
+
+# Signing material must never be committed
+*.jks
+*.keystore
+*.p12
+*.pfx
+keystore.properties
+
+# IDE
+.idea/
+*.iml
+.vscode/
+
+# Nix
+result
+result-*
+.direnv/
+
+.DS_Store

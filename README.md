@@ -1,0 +1,24 @@
+# Bloodline
+
+A free, open-source family tree app for Linux and Android. It is simple to use, and your
+family's data stays in a file you own.
+
+- **Simple:** the tree on one side, the selected person's details on the other. Click anyone
+  and the tree redraws from their point of view, with relationship labels ("your great-aunt").
+- **Local:** a single `.bloodline` file holds everything, including photos. There is no server
+  and no account. Sync it with OpenCloud, Nextcloud or Syncthing if you like, and Bloodline
+  merges conflict copies for you.
+- **Open:** it imports Family Echo (FamilyScript) and GEDCOM files, and exports GEDCOM, SVG, PNG
+  and PDF.
+
+**Status:** early development. Nothing is usable yet; see `docs/decisions.md` for the plan.
+
+## Building
+
+```sh
+nix develop -c cargo test --workspace
+```
+
+## Licence
+
+GPL-3.0-or-later. See `LICENSE`.
