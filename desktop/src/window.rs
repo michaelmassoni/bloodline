@@ -130,6 +130,7 @@ impl Ui {
         file_section.append(Some("Open…"), Some("win.open"));
         file_section.append(Some("Import…"), Some("win.import"));
         file_section.append(Some("Show Backups"), Some("win.show-backups"));
+        file_section.append(Some("Custom Fields…"), Some("win.manage-fields"));
         menu.append_section(None, &file_section);
         let save_section = gio::Menu::new();
         save_section.append(Some("Save As…"), Some("win.save-as"));
@@ -405,6 +406,7 @@ impl Ui {
         action("save-as", Box::new(|ui| ui.save_as(None::<fn(&Rc<Ui>)>)));
         action("print", Box::new(|ui| ui.print()));
         action("show-backups", Box::new(|ui| ui.show_backups()));
+        action("manage-fields", Box::new(crate::dialogs::manage_fields));
         for (name, kind) in [
             ("export-pdf", Export::Pdf),
             ("export-png", Export::Png),
@@ -580,6 +582,73 @@ impl Ui {
             .doc
             .as_ref()
             .map(|d| f(d.editor.document()))
+    }
+
+    /// Asks for a file and attaches it to `person`.
+    pub fn attach_file(self: &Rc<Self>, person: Id) {
+        let dialog = gtk::FileDialog::builder()
+            .title("Attach a File")
+            .modal(true)
+            .build();
+        let ui = Rc::downgrade(self);
+        dialog.open(Some(&self.window), gio::Cancellable::NONE, move |res| {
+            let (Some(ui), Ok(file)) = (ui.upgrade(), res) else {
+                return;
+            };
+            let Some(path) = file.path() else { return };
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "File".into());
+            glib::MainContext::default().spawn_local(async move {
+                let read = gio::spawn_blocking(move || std::fs::read(&path)).await;
+                let Ok(Ok(bytes)) = read else {
+                    return ui.toast("Couldn't read the file");
+                };
+                if bytes.len() > 50 * 1024 * 1024 {
+                    return ui.toast("That file is over 50 MB, too big to keep in the tree");
+                }
+                let (content_type, _) =
+                    gio::content_type_guess(Some(name.as_str()), Some(bytes.as_slice()));
+                let mime = gio::content_type_get_mime_type(&content_type)
+                    .map_or_else(|| "application/octet-stream".to_owned(), |m| m.to_string());
+                ui.edit(true, |e| e.attach_file(person, name, mime, bytes));
+            });
+        });
+    }
+
+    /// Opens an attached file in the app the system uses for it (from a private copy).
+    pub fn open_file(self: &Rc<Self>, media: Id) {
+        let found = self
+            .with_document(|d| {
+                let m = d.tree.media.get(&media)?;
+                Some((m.name.clone(), d.media.get(&m.file)?.clone()))
+            })
+            .flatten();
+        let Some((name, bytes)) = found else {
+            return self.toast("The file is missing from the tree");
+        };
+        let dir = glib::user_cache_dir()
+            .join("bloodline")
+            .join("open")
+            .join(media.to_string());
+        let safe: String = name
+            .chars()
+            .map(|c| if c == '/' || c == '\\' { '_' } else { c })
+            .collect();
+        let path = dir.join(if safe.is_empty() {
+            "file".to_owned()
+        } else {
+            safe
+        });
+        if let Err(e) = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, bytes)) {
+            return self.toast(&format!("Couldn't open the file: {e}"));
+        }
+        gtk::FileLauncher::new(Some(&gio::File::for_path(&path))).launch(
+            Some(&self.window),
+            gio::Cancellable::NONE,
+            |_| {},
+        );
     }
 
     /// Asks for a picture and makes it `person`'s profile photo.
@@ -806,6 +875,7 @@ impl Ui {
             ("save", has_doc),
             ("save-as", has_doc),
             ("export-svg", has_doc),
+            ("manage-fields", has_doc),
             ("export-pdf", has_doc),
             ("export-png", has_doc),
             ("export-gedcom", has_doc),
@@ -1791,6 +1861,25 @@ impl Ui {
                 "frames" => self.canvas.record_frames(arg.parse().unwrap_or(1000)),
                 "mergecopy" => self.merge_conflict_copy(),
                 "calendar" => self.calendar_split.set_show_sidebar(true),
+                "picker" => {
+                    crate::dialogs::pick_person(self, "Choose a Partner", Vec::new(), |_, _| {})
+                }
+                "fields" => crate::dialogs::manage_fields(self),
+                "addfield" => {
+                    let label = arg.to_owned();
+                    self.edit(true, |e| e.add_field(label));
+                }
+                "attach" => {
+                    if let (Some(id), Ok(bytes)) = (self.focus(), std::fs::read(arg)) {
+                        let name = Path::new(arg)
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        self.edit(true, |e| {
+                            e.attach_file(id, name, "application/pdf".into(), bytes)
+                        });
+                    }
+                }
                 "undo" => self.undo_redo(true),
                 "redo" => self.undo_redo(false),
                 "light" => {

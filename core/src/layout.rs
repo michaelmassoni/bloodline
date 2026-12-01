@@ -250,15 +250,7 @@ struct Builder<'a> {
 
 /// Sort key for siblings: birth date, then birth order, then id.
 fn birth_key(tree: &Tree, id: Id) -> (i64, i64, Id) {
-    let p = tree.person(id);
-    let date = p
-        .and_then(|p| p.birth.date)
-        .and_then(|d| d.sort_key())
-        .unwrap_or(i64::MAX);
-    let order = p
-        .and_then(|p| p.birth_order)
-        .map_or(i64::MAX, |o| (o * 1000.0) as i64);
-    (date, order, id)
+    tree.birth_key(id)
 }
 
 impl Builder<'_> {
