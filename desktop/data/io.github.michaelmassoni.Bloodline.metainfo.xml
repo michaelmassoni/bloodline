@@ -45,6 +45,20 @@
     <color type="primary" scheme_preference="dark">#7a1220</color>
   </branding>
   <releases>
+    <release version="1.0.0" date="2026-12-01" type="stable">
+      <description>
+        <p>First stable release of the Linux app.</p>
+        <ul>
+          <li>A tree drawn from the selected person's point of view, with relationship labels</li>
+          <li>Quick editing of people, partners, parents, children and siblings, with undo</li>
+          <li>Photos and attached files, kept inside the .bloodline file</li>
+          <li>Name and box colour options</li>
+          <li>Birthday and anniversary calendar</li>
+          <li>Import from Family Echo and GEDCOM; export GEDCOM, PDF, PNG and SVG; printing</li>
+          <li>Safe syncing: changes from other devices and conflict copies are merged</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.1.0" date="2026-12-01" type="development">
       <description>
         <p>First test build: editing, photos, Family Echo and GEDCOM import, GEDCOM export,

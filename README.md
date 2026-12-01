@@ -11,9 +11,10 @@ family's data stays in a file you own.
 - **Open:** it imports Family Echo (FamilyScript) and GEDCOM files, and exports GEDCOM, SVG, PNG
   and PDF.
 
-**Status:** early development. The Linux desktop app can open, edit and save trees, with photos;
-import from Family Echo or GEDCOM; export GEDCOM, PDF, PNG and SVG; and print. It keeps your tree
-safe when a sync service also changes the file, and has a birthday and anniversary calendar. Android comes later. See `docs/decisions.md`.
+**Status:** version 1.0 of the Linux desktop app. It opens, edits and saves trees, with photos
+and attached files; imports from Family Echo or GEDCOM; exports GEDCOM, PDF, PNG and SVG; and
+prints. It keeps your tree safe when a sync service also changes the file, and has a birthday
+and anniversary calendar. Android comes next. See `docs/decisions.md`.
 
 ## Building
 
