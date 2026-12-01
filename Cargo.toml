@@ -3,7 +3,7 @@ resolver = "3"
 members = ["core", "cli", "desktop", "ffi"]
 
 [workspace.package]
-version = "1.0.0"
+version = "1.0.2"
 edition = "2024"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/michaelmassoni/bloodline"
