@@ -30,8 +30,28 @@ android {
         ndk { abiFilters += abis }
     }
 
+    // Release signing comes from the environment, so the key never touches the repository:
+    //   BLOODLINE_KEYSTORE_FILE      path to the PKCS12 keystore
+    //   BLOODLINE_KEYSTORE_PASSWORD  its password (also the key's)
+    //   BLOODLINE_KEY_ALIAS          the key's alias
+    // Without them a release build is left unsigned (as F-Droid builds it).
+    val keystore = System.getenv("BLOODLINE_KEYSTORE_FILE")
+    if (keystore != null) {
+        signingConfigs.create("release") {
+            storeFile = file(keystore)
+            storePassword = requireNotNull(System.getenv("BLOODLINE_KEYSTORE_PASSWORD")) {
+                "BLOODLINE_KEYSTORE_FILE is set but BLOODLINE_KEYSTORE_PASSWORD is not"
+            }
+            keyAlias = requireNotNull(System.getenv("BLOODLINE_KEY_ALIAS")) {
+                "BLOODLINE_KEYSTORE_FILE is set but BLOODLINE_KEY_ALIAS is not"
+            }
+            keyPassword = storePassword
+        }
+    }
+
     buildTypes {
         release {
+            signingConfigs.findByName("release")?.let { signingConfig = it }
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
