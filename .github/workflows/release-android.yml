@@ -1,0 +1,64 @@
+name: Release Android
+
+# Tag with android-v<version>, for example android-v0.1.0. The version must match versionName in
+# android/app/build.gradle.kts. Desktop releases keep their plain v<version> tags.
+#
+# The release is titled "Bloodline Android <version>" and its APK is
+# bloodline-android-<version>.apk, so Obtainium can tell it from the desktop releases in this
+# repository (README, "Android").
+on:
+  push:
+    tags: ["android-v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      # The Nix Android SDK, NDK and Rust targets do not fit beside the runner's preinstalled
+      # toolchains, so drop the ones we never use.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache /opt/microsoft /usr/share/swift
+          df -h /
+      - uses: cachix/install-nix-action@v31
+
+      - name: Check the tag
+        id: tag
+        run: |
+          version="${GITHUB_REF_NAME#android-v}"
+          grep -q "versionName = \"$version\"" android/app/build.gradle.kts \
+            || { echo "::error::versionName in android/app/build.gradle.kts does not match $version"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      # Secrets: BLOODLINE_KEYSTORE_BASE64 (base64 of the PKCS12 keystore),
+      # BLOODLINE_KEYSTORE_PASSWORD, BLOODLINE_KEY_ALIAS. The keystore exists only on the runner.
+      - name: Decode the keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.BLOODLINE_KEYSTORE_BASE64 }}
+        run: |
+          test -n "$KEYSTORE_BASE64" || { echo "::error::BLOODLINE_KEYSTORE_BASE64 secret is not set"; exit 1; }
+          echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.p12"
+          echo "BLOODLINE_KEYSTORE_FILE=$RUNNER_TEMP/release.p12" >> "$GITHUB_ENV"
+
+      - name: Build the signed release
+        env:
+          BLOODLINE_KEYSTORE_PASSWORD: ${{ secrets.BLOODLINE_KEYSTORE_PASSWORD }}
+          BLOODLINE_KEY_ALIAS: ${{ secrets.BLOODLINE_KEY_ALIAS }}
+        run: nix develop .#android -c sh -c 'cd android && gradle --no-daemon assembleRelease lintRelease'
+
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${{ steps.tag.outputs.version }}"
+          apk="bloodline-android-$version.apk"
+          cp android/app/build/outputs/apk/release/app-release.apk "$apk"
+          sha256sum "$apk" > "$apk.sha256"
+          # Not "Latest": that stays the desktop release, which the README's download links use.
+          gh release create "$GITHUB_REF_NAME" "$apk" "$apk.sha256" \
+            --title "Bloodline Android $version" --generate-notes --latest=false

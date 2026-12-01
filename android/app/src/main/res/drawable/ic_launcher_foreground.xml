@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The desktop icon's glyph (desktop/data/icons): a couple joined above their three children. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:scaleX="0.62"
+        android:scaleY="0.62"
+        android:translateX="14.32"
+        android:translateY="15.25">
+        <path
+            android:pathData="M52,39 H76 M64,39 V62 M32,62 H96 M32,62 V74 M64,62 V74 M96,62 V74"
+            android:strokeWidth="5"
+            android:strokeColor="#fff3f3"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+        <path android:fillColor="#dfeaf8" android:pathData="M29,27 h16 a7,7 0 0 1 7,7 v10 a7,7 0 0 1 -7,7 h-16 a7,7 0 0 1 -7,-7 v-10 a7,7 0 0 1 7,-7 z" />
+        <path android:fillColor="#fbe3ec" android:pathData="M83,27 h16 a7,7 0 0 1 7,7 v10 a7,7 0 0 1 -7,7 h-16 a7,7 0 0 1 -7,-7 v-10 a7,7 0 0 1 7,-7 z" />
+        <path android:fillColor="#fbe3ec" android:pathData="M24,74 h16 a7,7 0 0 1 7,7 v10 a7,7 0 0 1 -7,7 h-16 a7,7 0 0 1 -7,-7 v-10 a7,7 0 0 1 7,-7 z" />
+        <path android:fillColor="#ffffff" android:strokeColor="#7a1220" android:strokeWidth="3" android:pathData="M56,74 h16 a7,7 0 0 1 7,7 v10 a7,7 0 0 1 -7,7 h-16 a7,7 0 0 1 -7,-7 v-10 a7,7 0 0 1 7,-7 z" />
+        <path android:fillColor="#dfeaf8" android:pathData="M88,74 h16 a7,7 0 0 1 7,7 v10 a7,7 0 0 1 -7,7 h-16 a7,7 0 0 1 -7,-7 v-10 a7,7 0 0 1 7,-7 z" />
+    </group>
+</vector>
