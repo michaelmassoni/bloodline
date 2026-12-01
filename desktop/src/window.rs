@@ -63,8 +63,8 @@ struct AppState {
 
 pub struct Ui {
     pub window: adw::ApplicationWindow,
-    /// The sidebar's pages: "person" and "calendar".
-    sidebar_stack: adw::ViewStack,
+    /// Holds the calendar panel on the right of the tree.
+    calendar_split: adw::OverlaySplitView,
     calendar: Rc<crate::calendar::CalendarPage>,
     /// Offers to merge conflict copies a sync service left beside the file.
     banner: adw::Banner,
@@ -104,12 +104,13 @@ impl Ui {
 
         let header = adw::HeaderBar::new();
         header.set_title_widget(Some(&title));
-        let open = gtk::Button::builder()
-            .icon_name("document-open-symbolic")
-            .tooltip_text("Open (Ctrl+O)")
-            .action_name("win.open")
+        // Open lives in the main menu and the start screen: it's needed once per session.
+        let sidebar_toggle = gtk::ToggleButton::builder()
+            .icon_name("sidebar-show-symbolic")
+            .tooltip_text("Person Details (F9)")
+            .active(true)
             .build();
-        header.pack_start(&open);
+        header.pack_start(&sidebar_toggle);
         let undo = gtk::Button::builder()
             .icon_name("edit-undo-symbolic")
             .tooltip_text("Undo (Ctrl+Z)")
@@ -150,8 +151,6 @@ impl Ui {
         save_section.append_submenu(Some("Export"), &export_menu);
         menu.append_section(None, &save_section);
         let view_section = gio::Menu::new();
-        view_section.append(Some("Show Sidebar"), Some("win.toggle-sidebar"));
-        view_section.append(Some("Calendar"), Some("win.show-calendar"));
         view_section.append(Some("About Bloodline"), Some("app.about"));
         menu.append_section(None, &view_section);
         let menu_button = gtk::MenuButton::builder()
@@ -251,37 +250,38 @@ impl Ui {
             .hscrollbar_policy(gtk::PolicyType::Never)
             .child(&sidebar_slot)
             .build();
-        // The sidebar has two pages: the selected person, and the calendar.
+        // The calendar is its own panel on the right of the tree, shown from the header bar.
         let calendar = crate::calendar::CalendarPage::new();
-        let sidebar_stack = adw::ViewStack::new();
-        sidebar_stack.add_titled_with_icon(
-            &sidebar_scroll,
-            Some("person"),
-            "Person",
-            "avatar-default-symbolic",
-        );
-        sidebar_stack.add_titled_with_icon(
-            &calendar.root,
-            Some("calendar"),
-            "Calendar",
-            "x-office-calendar-symbolic",
-        );
-        sidebar_stack.set_vexpand(true);
-        let switcher = adw::InlineViewSwitcher::builder()
-            .stack(&sidebar_stack)
-            .margin_top(6)
-            .margin_start(12)
-            .margin_end(12)
-            .build();
-        let sidebar_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        sidebar_box.append(&switcher);
-        sidebar_box.append(&sidebar_stack);
-        let split = adw::OverlaySplitView::builder()
-            .sidebar(&sidebar_box)
+        let calendar_split = adw::OverlaySplitView::builder()
+            .sidebar(&calendar.root)
             .content(&overlay)
+            .sidebar_position(gtk::PackType::End)
+            .show_sidebar(false)
+            .min_sidebar_width(280.0)
+            .max_sidebar_width(360.0)
+            .sidebar_width_fraction(0.28)
+            .build();
+        let calendar_toggle = gtk::ToggleButton::builder()
+            .icon_name("x-office-calendar-symbolic")
+            .tooltip_text("Birthdays and Anniversaries (Ctrl+K)")
+            .build();
+        header.pack_end(&calendar_toggle);
+        calendar_toggle
+            .bind_property("active", &calendar_split, "show-sidebar")
+            .bidirectional()
+            .sync_create()
+            .build();
+        let split = adw::OverlaySplitView::builder()
+            .sidebar(&sidebar_scroll)
+            .content(&calendar_split)
             .min_sidebar_width(300.0)
             .max_sidebar_width(400.0)
             .sidebar_width_fraction(0.3)
+            .build();
+        sidebar_toggle
+            .bind_property("active", &split, "show-sidebar")
+            .bidirectional()
+            .sync_create()
             .build();
 
         // Empty state, shown until a tree is open.
@@ -338,6 +338,7 @@ impl Ui {
             adw::BreakpointCondition::parse("max-width: 760sp").expect("valid condition"),
         );
         narrow.add_setter(&split, "collapsed", Some(&true.to_value()));
+        narrow.add_setter(&calendar_split, "collapsed", Some(&true.to_value()));
         window.add_breakpoint(narrow);
 
         let ui = Rc::new(Self {
@@ -361,7 +362,7 @@ impl Ui {
             building: Cell::new(false),
             sidebar: RefCell::new(None),
             close_confirmed: Cell::new(false),
-            sidebar_stack,
+            calendar_split,
             calendar,
             banner,
             reviewing: Cell::new(false),
@@ -503,12 +504,11 @@ impl Ui {
         });
 
         let ui = Rc::downgrade(self);
-        self.sidebar_stack
-            .connect_visible_child_name_notify(move |_| {
-                if let Some(ui) = ui.upgrade() {
-                    ui.refresh_calendar();
-                }
-            });
+        self.calendar_split.connect_show_sidebar_notify(move |_| {
+            if let Some(ui) = ui.upgrade() {
+                ui.refresh_calendar();
+            }
+        });
         let ui = Rc::downgrade(self);
         self.calendar
             .include_deceased
@@ -520,13 +520,8 @@ impl Ui {
         action(
             "show-calendar",
             Box::new(|ui| {
-                let page = if ui.sidebar_stack.visible_child_name().as_deref() == Some("calendar") {
-                    "person"
-                } else {
-                    "calendar"
-                };
-                ui.split.set_show_sidebar(true);
-                ui.sidebar_stack.set_visible_child_name(page);
+                ui.calendar_split
+                    .set_show_sidebar(!ui.calendar_split.shows_sidebar());
             }),
         );
 
@@ -875,7 +870,7 @@ impl Ui {
 
     /// Rebuilds the calendar page if it is showing.
     fn refresh_calendar(self: &Rc<Self>) {
-        if self.sidebar_stack.visible_child_name().as_deref() != Some("calendar") {
+        if !self.calendar_split.shows_sidebar() {
             return;
         }
         let st = self.state.borrow();
@@ -1795,7 +1790,7 @@ impl Ui {
                 "pan" => self.canvas.demo_pan(arg.parse().unwrap_or(1000)),
                 "frames" => self.canvas.record_frames(arg.parse().unwrap_or(1000)),
                 "mergecopy" => self.merge_conflict_copy(),
-                "calendar" => self.sidebar_stack.set_visible_child_name("calendar"),
+                "calendar" => self.calendar_split.set_show_sidebar(true),
                 "undo" => self.undo_redo(true),
                 "redo" => self.undo_redo(false),
                 "light" => {
