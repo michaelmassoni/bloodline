@@ -7,7 +7,8 @@ use std::collections::BTreeMap;
 
 use bloodline_core::edit::{Clock, Editor, IdSource, Relative};
 use bloodline_core::layout::{
-    BOX_WIDTH, Fill, Layout, LayoutOptions, PARTNER_GAP, PersonBox, Role, box_names, fill, layout,
+    BOX_WIDTH, Fill, Layout, LayoutOptions, LineKind, PARTNER_GAP, PersonBox, Role, box_names,
+    fill, grey_out, layout,
 };
 use bloodline_core::model::{
     ColourBy, Gender, Id, NameSettings, NameShow, ParentKind, Person, Timestamp,
@@ -55,6 +56,16 @@ fn check_properties(l: &Layout, focus: Id) {
                 .iter()
                 .all(|(x, y)| x.is_finite() && y.is_finite())
         );
+        // No kinks: a child line's horizontal run is either absent or clearly visible.
+        if matches!(line.kind, LineKind::Child | LineKind::ChildOther) {
+            for w in line.points.windows(2) {
+                let run = (w[0].0 - w[1].0).abs();
+                assert!(
+                    run < 0.001 || run > 12.0 || (w[0].1 - w[1].1).abs() > 0.001,
+                    "a {run} kink in {line:?}"
+                );
+            }
+        }
     }
 }
 
@@ -419,4 +430,45 @@ fn layout_uses_the_tree_settings() {
     // Fixture people have only given names, so the surname line on top is empty.
     assert_eq!(find(&l, focus).names, ["", "Ann"]);
     assert!(l.boxes.iter().all(|b| b.fill == Fill::Plain));
+}
+
+#[test]
+fn parents_sit_a_partner_gap_apart_over_their_child() {
+    let (mut e, me) = Editor::new_tree(
+        "Parents",
+        IdSource::Sequential(0),
+        Clock::Stepping(Timestamp::from_millis(0)),
+    );
+    let dad = e
+        .add_relative(me, Relative::Parent, Some(Gender::Male))
+        .unwrap();
+    let mum = e
+        .add_relative(me, Relative::Parent, Some(Gender::Female))
+        .unwrap();
+    let l = layout(e.tree(), me, &LayoutOptions::default());
+    let (d, m, c) = (find(&l, dad), find(&l, mum), find(&l, me));
+    assert_eq!(m.x - (d.x + d.width), PARTNER_GAP);
+    let drop = (d.x + d.width + m.x) / 2.0;
+    assert_eq!(drop, c.x + c.width / 2.0, "the drop sits over the child");
+}
+
+#[test]
+fn deceased_boxes_are_greyed() {
+    // Grey of the same lightness, keeping a fifth of the colour.
+    assert_eq!(grey_out(0x808080), 0x808080);
+    assert_eq!(grey_out(0xff0000), 0x703d3d);
+    assert_eq!(grey_out(0xdfeaf8), 0xe6e9eb);
+    let mut f = fixture();
+    let ann = f.ids["Ann"];
+    let mut p = f.e.tree().people[&ann].clone();
+    p.deceased = true;
+    f.e.update_person(ann, p).unwrap();
+    let l = layout(f.e.tree(), ann, &LayoutOptions::default());
+    assert!(find(&l, ann).greyed());
+    assert!(l.boxes.iter().all(|b| b.greyed() == b.deceased));
+    let mut s = f.e.tree().settings.clone();
+    s.colour_by = ColourBy::Living;
+    f.e.update_settings(s).unwrap();
+    let l = layout(f.e.tree(), ann, &LayoutOptions::default());
+    assert!(!find(&l, ann).greyed(), "the deceased fill is grey already");
 }

@@ -23,7 +23,7 @@ fn rgb(hex: u32) -> Rgb {
 }
 
 fn fill_of(b: &PersonBox) -> Rgb {
-    rgb(b.fill.light_rgb())
+    rgb(b.shade(b.fill.light_rgb()))
 }
 
 /// Decodes the profile photos a layout shows into cairo surfaces.
