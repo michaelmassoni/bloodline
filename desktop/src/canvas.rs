@@ -13,8 +13,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 use adw::subclass::prelude::*;
 use bloodline_core::Id;
-use bloodline_core::layout::{Layout, LineKind, PHOTO_SIZE, PHOTO_SPACE, PersonBox, Role};
-use bloodline_core::model::Gender;
+use bloodline_core::layout::{Fill, Layout, LineKind, PHOTO_SIZE, PHOTO_SPACE, PersonBox, Role};
 use gtk::{gdk, glib, graphene, gsk, pango};
 
 const ANIMATION_US: f64 = 260_000.0;
@@ -476,37 +475,18 @@ fn palette(dark: bool) -> Palette {
     }
 }
 
-fn label_colour(s: &str) -> Option<gdk::RGBA> {
-    let hex = match s {
-        "pink" => 0xf6c3d5,
-        "red" => 0xf2a6a6,
-        "orange" => 0xf7c99b,
-        "yellow" => 0xf6e7a1,
-        "green" => 0xbfe3b4,
-        "blue" => 0xb5d0f2,
-        "purple" => 0xd3c1ec,
-        "white" => 0xffffff,
-        "silver" => 0xd8d8d8,
-        "gold" => 0xe9d48f,
-        "black" => 0x555555,
-        s => u32::from_str_radix(s.strip_prefix('#')?, 16).ok()?,
-    };
-    Some(rgb(hex))
-}
-
 fn box_fill(b: &PersonBox, dark: bool) -> gdk::RGBA {
-    if let Some(c) = label_colour(&b.colour) {
-        return c;
+    if !dark {
+        return rgb(b.fill.light_rgb());
     }
-    rgb(match (b.gender, dark) {
-        (Some(Gender::Female), false) => 0xfbe3ec,
-        (Some(Gender::Male), false) => 0xdfeaf8,
-        (Some(Gender::Other), false) => 0xeee6f6,
-        (None, false) => 0xefefef,
-        (Some(Gender::Female), true) => 0x4d3440,
-        (Some(Gender::Male), true) => 0x2f3d50,
-        (Some(Gender::Other), true) => 0x3f3552,
-        (None, true) => 0x3a3a3a,
+    rgb(match b.fill {
+        Fill::Female => 0x4d3440,
+        Fill::Male => 0x2f3d50,
+        Fill::OtherGender => 0x3f3552,
+        Fill::UnknownGender | Fill::Plain => 0x3a3a3a,
+        Fill::Living => 0x2f4630,
+        Fill::Deceased => 0x403d39,
+        Fill::Label(c) => c,
     })
 }
 
@@ -520,8 +500,7 @@ pub struct BoxKey {
     person: Id,
     text: [String; 4],
     role: u8,
-    colour: String,
-    gender: Option<u8>,
+    fill: Fill,
     deceased: bool,
     photo: Option<Id>,
     show_photos: bool,
@@ -534,14 +513,13 @@ impl BoxKey {
         Self {
             person: b.person,
             text: [
-                b.given.clone(),
-                b.surname.clone(),
+                b.names[0].clone(),
+                b.names[1].clone(),
                 b.years.clone(),
                 b.label.clone(),
             ],
             role: b.role as u8,
-            colour: b.colour.clone(),
-            gender: b.gender.map(|g| g as u8),
+            fill: b.fill,
             deceased: b.deceased,
             photo: b.photo,
             show_photos,
@@ -661,7 +639,7 @@ fn box_node(
         });
         d
     };
-    let text = if label_colour(&b.colour).is_some() {
+    let text = if matches!(b.fill, Fill::Label(_)) {
         rgb(0x1a1a1a)
     } else {
         p.text
@@ -672,8 +650,8 @@ fn box_node(
         ty += PHOTO_SPACE;
     }
     for (t, f, size, colour) in [
-        (&b.given, font(13.5, true, false), 13.5, text),
-        (&b.surname, font(13.5, true, false), 13.5, text),
+        (&b.names[0], font(13.5, true, false), 13.5, text),
+        (&b.names[1], font(13.5, true, false), 13.5, text),
         (
             &b.years,
             font(11.5, false, false),
@@ -729,7 +707,7 @@ fn draw_photo(
                 &circle,
             );
             snap.pop();
-            let text = bloodline_core::svg::initials(b);
+            let text = b.initials.clone();
             if !text.is_empty() {
                 let layout = widget.create_pango_layout(Some(&text));
                 layout.set_font_description(Some(font));

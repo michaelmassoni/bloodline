@@ -153,7 +153,10 @@ Places are free text for now. Structured places (with coordinates) are a possibl
 - `birthOrder` is a number (decimals allowed, lower is older). It orders siblings only when
   neither has a birth year.
 - `colour` is a `#rrggbb` hex string or one of: pink, red, orange, yellow, green, blue, purple,
-  white, silver, gold, black.
+  white, silver, gold, black. Named colours are drawn as pink `#f6c3d5`, red `#f2a6a6`,
+  orange `#f7c99b`, yellow `#f6e7a1`, green `#bfe3b4`, blue `#b5d0f2`, purple `#d3c1ec`, white
+  `#ffffff`, silver `#d8d8d8`, gold `#e9d48f` and black `#555555`. Boxes show it only when
+  `settings.colourBy` is `colour`.
 - `flag` is an ISO 3166-1 alpha-2 country code.
 - `pet` is present only for pets. Its value is the kind of animal (free text, "Pet" when unknown). Pets have an owner through a `ParentSet` of kind `owner`.
 - `externalIds` maps a source system to its id in that system, to make re-importing from it
@@ -262,7 +265,8 @@ and recent files.
 
 - `defaultFocus` is who the tree opens on and "Back to start" returns to. `me` is the person
   relationship labels are worded from when no one else is focused ("my cousin").
-- `names.show`: `now`, `birth`, `nowAndBirth` or `birthAndNow`.
+- `names.show`: `now`, `birth`, `nowAndBirth` or `birthAndNow`. How names and `colourBy` change the
+  boxes is in `layout.md` ("Names and colours").
 - `colourBy`: `gender`, `living`, `colour` (the person's colour label) or `none`.
 
 ## Saving

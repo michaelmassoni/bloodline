@@ -12,7 +12,7 @@ layout(tree: &Tree, focus: PersonId, opts: &LayoutOptions) -> Layout
 LayoutOptions { parents: u8, children: u8, others: u8, direction: Down, show_labels: bool }
 
 Layout {
-    boxes: Vec<PersonBox>,      // person, x, y, w, h, role, relationship label, ghost-of
+    boxes: Vec<PersonBox>,      // person, x, y, w, h, role, name lines, years, label, fill
     lines: Vec<Connector>,      // kind, polyline points
     bounds: Rect,
 }
@@ -21,14 +21,39 @@ Layout {
 - **Units** are abstract points. Boxes are fixed size: 160 × 72, or 160 × 88 with labels shown.
   Gaps: 16 between siblings, 8 between partners, 56 between generations.
 - **Fixed-size boxes** keep the layout independent of fonts. Each app draws, top to bottom:
-  - given names (ellipsised),
-  - surname (ellipsised),
+  - two name lines (ellipsised), worded by the core as described below,
   - years ("1931–2008", "b. 1990", "d. 1931"),
   - the optional relationship label.
 - `role` is one of `focus`, `ancestor`, `descendant`, `partner`, `collateral` or `ghost`, so
   the apps can style boxes (the focus box is emphasised).
 - Connector `kind` is one of `partner`, `exPartner`, `child` (kinship link), `childOther`
   (step, foster, and so on: dashed) or `ghostLink`.
+
+### Names and colours
+
+The tree's `settings.names` and `settings.colourBy` (`format.md`) decide what each box says and
+its colour. The core works both out, so every app and export agrees:
+
+- **Name parts.** A current name falls back to the birth name and the other way round, so a
+  box is never blank when either is known.
+- **`names.show`** picks the given names and surname: `now` uses the current ones, `birth` the
+  birth ones. `nowAndBirth` shows the current surname with a different birth surname after it
+  in brackets ("Smith (Jones)"); `birthAndNow` the other way round ("Jones (Smith)"). Given
+  names follow the first of the two.
+- **`names.middleNames`** off keeps only the first given name.
+- **`names.nicknames`** on adds the nickname after the given names in quotes
+  ("Robert “Bob”"), unless it is the same as the first given name.
+- **`names.givenFirst`** off puts the surname line above the given names.
+- **Initials** (shown in place of a missing photo) are the first letters of the given names and
+  surname that `names.show` picks, in that order.
+- **`colourBy`** gives each box one fill:
+  - `gender`: female, male, other or unknown;
+  - `living`: living or deceased;
+  - `colour`: the person's colour label as RGB, or plain when they have none;
+  - `none`: plain.
+
+  Apps map the gender, living, deceased and plain fills to their own light and dark palettes.
+  Colour labels are drawn as given, with dark text.
 
 ## What is shown (Family Echo's "partial" view)
 

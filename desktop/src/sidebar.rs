@@ -14,7 +14,8 @@ use bloodline_core::FuzzyDate;
 use bloodline_core::edit::Relative;
 use bloodline_core::layout;
 use bloodline_core::model::{
-    Event, Gender, Id, ParentKind, Partnership, PartnershipKind, Person, Tree,
+    ColourBy, Event, Gender, Id, NAMED_COLOURS, ParentKind, Partnership, PartnershipKind, Person,
+    Tree,
 };
 use bloodline_core::relationship::Relations;
 use gtk::glib;
@@ -315,6 +316,7 @@ pub struct Sidebar {
     gender_description: Rc<Field>,
     deceased: adw::SwitchRow,
     death_rows: Vec<gtk::Widget>,
+    colour: adw::ComboRow,
     notes: gtk::TextView,
     notes_loaded: Loaded,
     /// Partners, parents and custom fields: rebuilt for each person.
@@ -689,6 +691,30 @@ impl Sidebar {
 
         // More actions.
         let more = group("");
+        let mut colour_names = vec!["None".to_owned()];
+        colour_names.extend(
+            NAMED_COLOURS
+                .iter()
+                .map(|(n, _)| crate::window::capitalise(n)),
+        );
+        colour_names.push("Other".to_owned());
+        let colour_names: Vec<&str> = colour_names.iter().map(String::as_str).collect();
+        let colour = combo("Colour label", &colour_names, 0);
+        let (w, p) = (Rc::downgrade(ui), person.clone());
+        colour.connect_selected_notify(move |c| {
+            let (Some(ui), Some(id)) = (w.upgrade(), p.get()) else {
+                return;
+            };
+            // "Other" stands for a colour set elsewhere (a `#rrggbb` value): keep it.
+            let i = c.selected() as usize;
+            if i <= NAMED_COLOURS.len() {
+                let value = i
+                    .checked_sub(1)
+                    .map_or(String::new(), |i| NAMED_COLOURS[i].0.to_owned());
+                ui.update_person(id, true, move |p| p.colour = value);
+            }
+        });
+        more.add(&colour);
         let start = adw::ButtonRow::new();
         let (w, p) = (Rc::downgrade(ui), person.clone());
         start.connect_activated(move |_| {
@@ -756,6 +782,7 @@ impl Sidebar {
             gender_description,
             deceased,
             death_rows,
+            colour,
             notes,
             notes_loaded,
             dynamic,
@@ -818,6 +845,21 @@ impl Sidebar {
         for r in &self.death_rows {
             r.set_visible(person.is_deceased());
         }
+        let label = person.colour.trim();
+        self.colour.set_selected(if label.is_empty() {
+            0
+        } else {
+            NAMED_COLOURS
+                .iter()
+                .position(|(n, _)| n.eq_ignore_ascii_case(label))
+                .map_or(NAMED_COLOURS.len() + 1, |i| i + 1) as u32
+        });
+        self.colour
+            .set_subtitle(if tree.settings.colour_by == ColourBy::Colour {
+                ""
+            } else {
+                "Shown when boxes are coloured by label"
+            });
         *self.notes_loaded.borrow_mut() = (Some(id), person.bio.notes.clone());
         self.notes.buffer().set_text(&person.bio.notes);
 

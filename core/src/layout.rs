@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::index::Index;
-use crate::model::{Gender, Id, ParentKind, Person, Tree};
+use crate::model::{ColourBy, Gender, Id, NameSettings, NameShow, ParentKind, Person, Tree};
 use crate::relationship::Relations;
 
 pub const BOX_WIDTH: f64 = 160.0;
@@ -60,17 +60,47 @@ pub struct PersonBox {
     pub width: f64,
     pub height: f64,
     pub role: Role,
-    /// Text lines, top to bottom: given names, surname, years. Apps ellipsise to fit.
-    pub given: String,
-    pub surname: String,
+    /// The two name lines, top to bottom, worded by the tree's name settings. Apps ellipsise
+    /// them to fit.
+    pub names: [String; 2],
+    /// Shown in place of a missing photo.
+    pub initials: String,
     pub years: String,
     /// Relationship to the focus person, when labels are shown.
     pub label: String,
-    pub gender: Option<Gender>,
     pub deceased: bool,
-    pub colour: String,
+    pub fill: Fill,
     /// The media id of the person's profile photo, when photos are shown.
     pub photo: Option<Id>,
+}
+
+/// A box's fill colour, chosen by the tree's `colourBy` setting (`layout.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Fill {
+    Female,
+    Male,
+    OtherGender,
+    UnknownGender,
+    Living,
+    Deceased,
+    /// A colour label, as RGB. Apps draw it as is, with dark text.
+    Label(u32),
+    Plain,
+}
+
+impl Fill {
+    /// The fill as RGB on a light background: SVG, print and the light theme.
+    pub fn light_rgb(self) -> u32 {
+        match self {
+            Fill::Female => 0xfbe3ec,
+            Fill::Male => 0xdfeaf8,
+            Fill::OtherGender => 0xeee6f6,
+            Fill::UnknownGender | Fill::Plain => 0xefefef,
+            Fill::Living => 0xdcefd8,
+            Fill::Deceased => 0xe2e0dc,
+            Fill::Label(rgb) => rgb,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -705,6 +735,82 @@ enum Side {
 
 // ---- Public entry ---------------------------------------------------------------------------
 
+/// A box's two name lines and initials, worded by the tree's name settings (`layout.md`,
+/// "Names and colours").
+pub fn box_names(p: &Person, settings: &NameSettings) -> ([String; 2], String) {
+    let n = &p.name;
+    let or = |a: &str, b: &str| if a.is_empty() { b } else { a }.trim().to_owned();
+    let (now_given, now_surname) = (
+        or(&n.given, &n.birth_given),
+        or(&n.surname, &n.birth_surname),
+    );
+    let (birth_given, birth_surname) = (
+        or(&n.birth_given, &n.given),
+        or(&n.birth_surname, &n.surname),
+    );
+    let with = |first: &str, second: &str| {
+        if second.is_empty() || first == second {
+            first.to_owned()
+        } else if first.is_empty() {
+            second.to_owned()
+        } else {
+            format!("{first} ({second})")
+        }
+    };
+    let (given, surname_initial, surname) = match settings.show {
+        NameShow::Now => (now_given, now_surname.clone(), now_surname),
+        NameShow::Birth => (birth_given, birth_surname.clone(), birth_surname),
+        NameShow::NowAndBirth => {
+            let s = with(&now_surname, &birth_surname);
+            (now_given, now_surname, s)
+        }
+        NameShow::BirthAndNow => {
+            let s = with(&birth_surname, &now_surname);
+            (birth_given, birth_surname, s)
+        }
+    };
+    let first = given.split_whitespace().next().unwrap_or("");
+    let initials = [first, surname_initial.as_str()]
+        .iter()
+        .filter_map(|s| s.chars().next())
+        .flat_map(char::to_uppercase)
+        .collect();
+    let mut given = if settings.middle_names {
+        given.split_whitespace().collect::<Vec<_>>().join(" ")
+    } else {
+        first.to_owned()
+    };
+    let nickname = n.nickname.trim();
+    if settings.nicknames && !nickname.is_empty() && nickname != first {
+        if !given.is_empty() {
+            given.push(' ');
+        }
+        given.push_str(&format!("“{nickname}”"));
+    }
+    let lines = if settings.given_first {
+        [given, surname]
+    } else {
+        [surname, given]
+    };
+    (lines, initials)
+}
+
+/// A box's fill under the tree's `colourBy` setting.
+pub fn fill(p: &Person, by: ColourBy) -> Fill {
+    match by {
+        ColourBy::Gender => match p.gender {
+            Some(Gender::Female) => Fill::Female,
+            Some(Gender::Male) => Fill::Male,
+            Some(Gender::Other) => Fill::OtherGender,
+            None => Fill::UnknownGender,
+        },
+        ColourBy::Living if p.is_deceased() => Fill::Deceased,
+        ColourBy::Living => Fill::Living,
+        ColourBy::Colour => p.colour_rgb().map_or(Fill::Plain, Fill::Label),
+        ColourBy::None => Fill::Plain,
+    }
+}
+
 /// "1931–2008", "b. 1990", "d. 1931" or "".
 pub fn years(p: &Person) -> String {
     let year = |e: &crate::model::Event| {
@@ -761,20 +867,9 @@ fn finish(tree: &Tree, focus: Id, opts: &LayoutOptions, block: Block) -> Layout 
         .iter()
         .map(|b| {
             let p = tree.person(b.person);
-            let given = p.map(|p| {
-                if p.name.given.is_empty() {
-                    p.name.birth_given.clone()
-                } else {
-                    p.name.given.clone()
-                }
-            });
-            let surname = p.map(|p| {
-                if p.name.surname.is_empty() {
-                    p.name.birth_surname.clone()
-                } else {
-                    p.name.surname.clone()
-                }
-            });
+            let (names, initials) = p
+                .map(|p| box_names(p, &tree.settings.names))
+                .unwrap_or_default();
             PersonBox {
                 person: b.person,
                 x: b.x - min_x,
@@ -782,16 +877,15 @@ fn finish(tree: &Tree, focus: Id, opts: &LayoutOptions, block: Block) -> Layout 
                 width: BOX_WIDTH,
                 height,
                 role: b.role,
-                given: given.unwrap_or_default(),
-                surname: surname.unwrap_or_default(),
+                names,
+                initials,
                 years: p.map(years).unwrap_or_default(),
                 label: relations
                     .as_ref()
                     .map(|r| r.describe(b.person))
                     .unwrap_or_default(),
-                gender: p.and_then(|p| p.gender),
                 deceased: p.is_some_and(Person::is_deceased),
-                colour: p.map(|p| p.colour.clone()).unwrap_or_default(),
+                fill: p.map_or(Fill::Plain, |p| fill(p, tree.settings.colour_by)),
                 photo: p.and_then(|p| p.photo).filter(|_| opts.show_photos),
             }
         })
