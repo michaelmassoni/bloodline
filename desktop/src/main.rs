@@ -85,3 +85,23 @@ fn main() -> glib::ExitCode {
     });
     app.run()
 }
+
+/// `BLOODLINE_PROFILE=1` prints timings of expensive steps to stderr.
+pub fn profiling() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BLOODLINE_PROFILE").is_some())
+}
+
+/// Times `f` and prints it when profiling.
+pub fn timed<R>(what: &str, f: impl FnOnce() -> R) -> R {
+    if !profiling() {
+        return f();
+    }
+    let start = std::time::Instant::now();
+    let r = f();
+    eprintln!(
+        "[profile] {what}: {:.2} ms",
+        start.elapsed().as_secs_f64() * 1000.0
+    );
+    r
+}

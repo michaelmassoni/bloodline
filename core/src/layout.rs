@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::index::Index;
 use crate::model::{Gender, Id, ParentKind, Person, Tree};
 use crate::relationship::Relations;
 
@@ -240,7 +241,7 @@ impl Block {
 // ---- The builder ----------------------------------------------------------------------------
 
 struct Builder<'a> {
-    tree: &'a Tree,
+    tree: Index<'a>,
     opts: LayoutOptions,
     placed: BTreeSet<Id>,
     /// Ghost box person ids, so lines can join them to the real box at the end.
@@ -304,7 +305,7 @@ impl Builder<'_> {
                 .then_some((child, this.kind().is_kinship()))
             })
             .collect();
-        kids.sort_by_key(|(c, _)| birth_key(self.tree, *c));
+        kids.sort_by_key(|(c, _)| birth_key(&self.tree, *c));
         kids.dedup();
         kids
     }
@@ -623,14 +624,14 @@ impl Builder<'_> {
         } else {
             Vec::new()
         };
-        siblings.sort_by_key(|(c, _)| birth_key(self.tree, *c));
-        let my_key = birth_key(self.tree, person);
+        siblings.sort_by_key(|(c, _)| birth_key(&self.tree, *c));
+        let my_key = birth_key(&self.tree, person);
         let (before, after): (Vec<_>, Vec<_>) = match side {
             Side::Left => (siblings, Vec::new()),
             Side::Right => (Vec::new(), siblings),
             Side::ByAge => siblings
                 .into_iter()
-                .partition(|(c, _)| birth_key(self.tree, *c) < my_key),
+                .partition(|(c, _)| birth_key(&self.tree, *c) < my_key),
         };
         let mut group = Block::default();
         let mut heads = Vec::new();
@@ -714,7 +715,7 @@ pub fn layout(tree: &Tree, focus: Id, opts: &LayoutOptions) -> Layout {
         return Layout::default();
     }
     let mut builder = Builder {
-        tree,
+        tree: Index::new(tree),
         opts: *opts,
         placed: BTreeSet::new(),
         ghosts: Vec::new(),
@@ -725,6 +726,7 @@ pub fn layout(tree: &Tree, focus: Id, opts: &LayoutOptions) -> Layout {
 }
 
 fn finish(tree: &Tree, focus: Id, opts: &LayoutOptions, block: Block) -> Layout {
+    let index = Index::new(tree);
     let height = if opts.show_labels {
         BOX_HEIGHT_WITH_LABEL
     } else {
@@ -876,7 +878,7 @@ fn finish(tree: &Tree, focus: Id, opts: &LayoutOptions, block: Block) -> Layout 
         .map(|b| (b.person, b))
         .collect();
     for (&child, cbox) in &visible {
-        for (_, set) in tree.parent_sets_of(child).iter().skip(1) {
+        for (_, set) in index.parent_sets_of(child).iter().skip(1) {
             for parent in &set.parents {
                 if let Some(pbox) = visible.get(parent) {
                     let kind = if set.kind() == ParentKind::Biological {

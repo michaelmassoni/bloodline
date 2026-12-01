@@ -3,8 +3,11 @@
 //! [`Relations::of`] returns a structured [`Relationship`]; [`Relations::describe`] turns it into
 //! English. Keeping the two apart lets translations replace only the wording later.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::rc::Rc;
 
+use crate::index::Index;
 use crate::model::{Gender, Id, ParentKind, PartnershipKind, Person, Tree};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,7 +68,11 @@ pub enum Relationship {
 
 /// Distances computed once per focus person, reused for every target.
 pub struct Relations<'a> {
-    tree: &'a Tree,
+    tree: Index<'a>,
+    /// Ancestors already worked out, by person.
+    ancestor_cache: RefCell<HashMap<Id, Rc<BTreeMap<Id, u32>>>>,
+    /// Everyone reachable from the focus through parent and partner links.
+    component: std::cell::OnceCell<HashSet<Id>>,
     focus: Id,
     focus_ancestors: BTreeMap<Id, u32>,
     /// Partners of blood relatives who aren't blood relatives themselves, closest first.
@@ -74,7 +81,7 @@ pub struct Relations<'a> {
 }
 
 /// Kinship parents of a person, from every kinship parent set.
-fn kin_parents(tree: &Tree, person: Id) -> BTreeSet<Id> {
+fn kin_parents(tree: &Index, person: Id) -> BTreeSet<Id> {
     tree.parent_sets_of(person)
         .iter()
         .filter(|(_, s)| s.kind().is_kinship())
@@ -83,7 +90,7 @@ fn kin_parents(tree: &Tree, person: Id) -> BTreeSet<Id> {
 }
 
 /// Every kinship ancestor of `person` (including themselves at 0) with the shortest distance.
-fn ancestors(tree: &Tree, person: Id) -> BTreeMap<Id, u32> {
+fn ancestors(tree: &Index, person: Id) -> BTreeMap<Id, u32> {
     let mut dist = BTreeMap::from([(person, 0)]);
     let mut queue = VecDeque::from([person]);
     while let Some(x) = queue.pop_front() {
@@ -99,7 +106,7 @@ fn ancestors(tree: &Tree, person: Id) -> BTreeMap<Id, u32> {
 }
 
 /// Current partners, plus partners from partnerships ended only by death (still "current").
-fn current_partners(tree: &Tree, person: Id) -> Vec<Id> {
+fn current_partners(tree: &Index, person: Id) -> Vec<Id> {
     tree.partnerships_of(person)
         .into_iter()
         .filter(|(_, p)| p.current)
@@ -109,17 +116,31 @@ fn current_partners(tree: &Tree, person: Id) -> Vec<Id> {
 
 impl<'a> Relations<'a> {
     pub fn new(tree: &'a Tree, focus: Id) -> Self {
+        let tree = Index::new(tree);
+        let focus_ancestors = ancestors(&tree, focus);
         Self {
             tree,
+            ancestor_cache: RefCell::default(),
+            component: std::cell::OnceCell::new(),
             focus,
-            focus_ancestors: ancestors(tree, focus),
+            focus_ancestors,
             bridges: std::cell::OnceCell::new(),
         }
     }
 
+    /// A person's ancestors, computed once.
+    fn ancestors_of(&self, person: Id) -> Rc<BTreeMap<Id, u32>> {
+        if let Some(a) = self.ancestor_cache.borrow().get(&person) {
+            return a.clone();
+        }
+        let a = Rc::new(ancestors(&self.tree, person));
+        self.ancestor_cache.borrow_mut().insert(person, a.clone());
+        a
+    }
+
     /// Blood relationship between `from` (with precomputed ancestors) and `to`.
     fn blood(&self, from: Id, from_anc: &BTreeMap<Id, u32>, to: Id) -> Option<Relationship> {
-        let to_anc = ancestors(self.tree, to);
+        let to_anc = self.ancestors_of(to);
         let (ancestor, up, down) = from_anc
             .iter()
             .filter_map(|(id, a)| to_anc.get(id).map(|b| (*id, *a, *b)))
@@ -134,7 +155,7 @@ impl<'a> Relations<'a> {
             let below = |anc: &BTreeMap<Id, u32>, d: u32| {
                 anc.iter()
                     .filter(|(x, dx)| {
-                        **dx == d - 1 && kin_parents(self.tree, **x).contains(&ancestor)
+                        **dx == d - 1 && kin_parents(&self.tree, **x).contains(&ancestor)
                     })
                     .map(|(x, _)| *x)
                     .next()
@@ -188,7 +209,7 @@ impl<'a> Relations<'a> {
 
     /// How `target` is related to the focus person.
     pub fn of(&self, target: Id) -> Relationship {
-        let tree = self.tree;
+        let tree = &self.tree;
         let focus = self.focus;
         if target == focus {
             return Relationship::Myself;
@@ -221,7 +242,7 @@ impl<'a> Relations<'a> {
         // Through the focus person's partners.
         let my_partners = current_partners(tree, focus);
         for &partner in &my_partners {
-            let anc = ancestors(tree, partner);
+            let anc = self.ancestors_of(partner);
             match self.blood(partner, &anc, target) {
                 Some(Relationship::Blood { up: 0, down: 1, .. }) => {
                     if !kin_parents(tree, target).contains(&focus) {
@@ -311,7 +332,7 @@ impl<'a> Relations<'a> {
 
         // Blood relative of one of the focus person's partners.
         for &partner in &my_partners {
-            let anc = ancestors(tree, partner);
+            let anc = self.ancestors_of(partner);
             if let Some(rel @ Relationship::Blood { .. }) = self.blood(partner, &anc, target) {
                 return Relationship::RelativeOfPartner {
                     partner,
@@ -328,7 +349,7 @@ impl<'a> Relations<'a> {
 
         // A blood relative of a relative's partner.
         for (relative, relation, partner) in self.bridges() {
-            let anc = ancestors(tree, *partner);
+            let anc = self.ancestors_of(*partner);
             let found = match self.blood(*partner, &anc, target) {
                 Some(rel @ Relationship::Blood { .. }) => Some(rel),
                 _ => self.partner_link(*partner, target),
@@ -362,7 +383,7 @@ impl<'a> Relations<'a> {
 
     fn bridges(&self) -> &[(Id, Relationship, Id)] {
         self.bridges.get_or_init(|| {
-            let tree = self.tree;
+            let tree = &self.tree;
             // Blood relatives: everyone descended from one of the focus person's ancestors.
             let mut blood: BTreeSet<Id> = BTreeSet::new();
             let mut queue: VecDeque<Id> = self.focus_ancestors.keys().copied().collect();
@@ -409,37 +430,38 @@ impl<'a> Relations<'a> {
 
     /// Whether `target` can be reached at all through parent and partner links.
     fn connected(&self, target: Id) -> bool {
-        let tree = self.tree;
-        let mut seen = BTreeSet::from([self.focus]);
-        let mut queue = VecDeque::from([self.focus]);
-        while let Some(x) = queue.pop_front() {
-            if x == target {
-                return true;
-            }
-            let parents = tree
-                .parent_sets_of(x)
-                .into_iter()
-                .flat_map(|(_, s)| s.parents.clone());
-            let children = tree
-                .child_sets_of(x)
-                .into_iter()
-                .filter_map(|(_, s)| s.child);
-            let partners = tree
-                .partnerships_of(x)
-                .into_iter()
-                .filter_map(|(_, p)| p.other(x));
-            for n in parents.chain(children).chain(partners).collect::<Vec<_>>() {
-                if seen.insert(n) {
-                    queue.push_back(n);
+        self.component
+            .get_or_init(|| {
+                let tree = &self.tree;
+                let mut seen = HashSet::from([self.focus]);
+                let mut queue = VecDeque::from([self.focus]);
+                while let Some(x) = queue.pop_front() {
+                    let parents = tree
+                        .parent_sets_of(x)
+                        .into_iter()
+                        .flat_map(|(_, s)| s.parents.clone());
+                    let children = tree
+                        .child_sets_of(x)
+                        .into_iter()
+                        .filter_map(|(_, s)| s.child);
+                    let partners = tree
+                        .partnerships_of(x)
+                        .into_iter()
+                        .filter_map(|(_, p)| p.other(x));
+                    for n in parents.chain(children).chain(partners).collect::<Vec<_>>() {
+                        if seen.insert(n) {
+                            queue.push_back(n);
+                        }
+                    }
                 }
-            }
-        }
-        false
+                seen
+            })
+            .contains(&target)
     }
 
     /// The English label for how `target` relates to the focus person, e.g. "great-aunt".
     pub fn describe(&self, target: Id) -> String {
-        describe(self.tree, self.focus, &self.of(target), target)
+        describe(&self.tree, self.focus, &self.of(target), target)
     }
 }
 
