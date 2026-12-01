@@ -5,7 +5,6 @@ use std::fmt::Write;
 use crate::file::Document;
 use crate::layout::{Layout, LineKind, Role};
 use crate::layout::{PHOTO_SIZE, PHOTO_SPACE, PersonBox};
-use crate::model::Gender;
 
 const PAD: f64 = 24.0;
 
@@ -26,19 +25,6 @@ fn fit(s: &str, width: f64, size: f64) -> String {
         out.push('…');
         out
     }
-}
-
-fn fill(gender: Option<Gender>, colour: &str) -> String {
-    if colour.starts_with('#') && colour.len() == 7 {
-        return colour.to_owned();
-    }
-    match gender {
-        Some(Gender::Female) => "#fbe3ec",
-        Some(Gender::Male) => "#dfeaf8",
-        Some(Gender::Other) => "#eee6f6",
-        None => "#efefef",
-    }
-    .to_owned()
 }
 
 /// Renders the layout. With a document, profile photos are embedded in the SVG.
@@ -88,13 +74,13 @@ pub fn render(layout: &Layout, document: Option<&Document>) -> String {
         let cx = b.x + b.width / 2.0;
         let _ = writeln!(
             s,
-            r#"<g opacity="{opacity}"><title>{}</title><rect x="{}" y="{}" width="{}" height="{}" rx="8" fill="{}" stroke="{stroke}" stroke-width="{sw}"/>"#,
-            escape(format!("{} {}", b.given, b.surname).trim()),
+            r##"<g opacity="{opacity}"><title>{}</title><rect x="{}" y="{}" width="{}" height="{}" rx="8" fill="#{:06x}" stroke="{stroke}" stroke-width="{sw}"/>"##,
+            escape(b.names.join(" ").trim()),
             b.x,
             b.y,
             b.width,
             b.height,
-            fill(b.gender, &b.colour),
+            b.fill.light_rgb(),
         );
         let mut y = b.y + 22.0;
         if layout.show_photos {
@@ -102,8 +88,8 @@ pub fn render(layout: &Layout, document: Option<&Document>) -> String {
             y += PHOTO_SPACE;
         }
         for (t, size, weight) in [
-            (&b.given, 14.0, "600"),
-            (&b.surname, 14.0, "600"),
+            (&b.names[0], 14.0, "600"),
+            (&b.names[1], 14.0, "600"),
             (&b.years, 12.0, "400"),
             (&b.label, 12.0, "400"),
         ] {
@@ -148,15 +134,6 @@ fn base64(bytes: &[u8]) -> String {
     out
 }
 
-/// Initials for a box without a photo: "Mary Alice" "Smith" → "MS".
-pub fn initials(b: &PersonBox) -> String {
-    [&b.given, &b.surname]
-        .iter()
-        .filter_map(|s| s.chars().next())
-        .flat_map(char::to_uppercase)
-        .collect()
-}
-
 /// The round photo (or initials) at the top of a box.
 fn photo(s: &mut String, b: &PersonBox, document: Option<&Document>) {
     let r = PHOTO_SIZE / 2.0;
@@ -181,7 +158,7 @@ fn photo(s: &mut String, b: &PersonBox, document: Option<&Document>) {
                 s,
                 r##"<circle cx="{cx}" cy="{cy}" r="{r}" fill="#ffffff" fill-opacity="0.6"/><text x="{cx}" y="{}" font-size="18" font-weight="600" text-anchor="middle" fill="#555">{}</text>"##,
                 cy + 6.0,
-                escape(&initials(b))
+                escape(&b.initials)
             );
         }
     }

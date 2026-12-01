@@ -9,12 +9,35 @@ use adw::prelude::*;
 use bloodline_core::edit::{EditError, Editor, IdSource, Relative};
 use bloodline_core::layout::{self, LayoutOptions};
 use bloodline_core::merge::{self, Conflict, Pick};
-use bloodline_core::model::{Gender, Id, Person, Settings, Timestamp, Tree};
+use bloodline_core::model::{ColourBy, Gender, Id, NameShow, Person, Settings, Timestamp, Tree};
 use bloodline_core::{file, svg, sync};
 use gtk::{gio, glib};
 
 use crate::canvas::Canvas;
 use crate::sidebar;
+
+/// The tree's name and colour settings, in the order the options popover lists them.
+const NAME_SHOWS: [(&str, NameShow); 4] = [
+    ("Current names", NameShow::Now),
+    ("Birth names", NameShow::Birth),
+    ("Current, then birth", NameShow::NowAndBirth),
+    ("Birth, then current", NameShow::BirthAndNow),
+];
+const COLOUR_BYS: [(&str, ColourBy); 4] = [
+    ("Gender", ColourBy::Gender),
+    ("Living or deceased", ColourBy::Living),
+    ("Colour label", ColourBy::Colour),
+    ("None", ColourBy::None),
+];
+
+/// Tree options for how boxes show names and colours.
+struct DisplayRows {
+    names: adw::ComboRow,
+    surname_first: adw::SwitchRow,
+    middle_names: adw::SwitchRow,
+    nicknames: adw::SwitchRow,
+    colour_by: adw::ComboRow,
+}
 
 #[derive(Debug, Clone, Copy)]
 enum Export {
@@ -85,6 +108,7 @@ pub struct Ui {
     generations: [adw::SpinRow; 3],
     labels_row: adw::SwitchRow,
     photos_row: adw::SwitchRow,
+    display: DisplayRows,
     /// Set while the sidebar is being rebuilt, so stray focus-out commits are deferred.
     pub building: Cell<bool>,
     /// The person form, built once and reused.
@@ -234,10 +258,36 @@ impl Ui {
         options_list.append(&labels_row);
         let photos_row = adw::SwitchRow::builder().title("Show photos").build();
         options_list.append(&photos_row);
+        let display_list = gtk::ListBox::new();
+        display_list.add_css_class("boxed-list");
+        display_list.set_selection_mode(gtk::SelectionMode::None);
+        let choice = |title: &str, options: &[&str]| {
+            let row = adw::ComboRow::builder()
+                .title(title)
+                .model(&gtk::StringList::new(options))
+                .build();
+            display_list.append(&row);
+            row
+        };
+        let switch = |title: &str| {
+            let row = adw::SwitchRow::builder().title(title).build();
+            display_list.append(&row);
+            row
+        };
+        let display = DisplayRows {
+            names: choice("Names", &NAME_SHOWS.map(|(n, _)| n)),
+            surname_first: switch("Surname first"),
+            middle_names: switch("Middle names"),
+            nicknames: switch("Nicknames"),
+            colour_by: choice("Colour boxes by", &COLOUR_BYS.map(|(n, _)| n)),
+        };
+        let options_box = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        options_box.append(&options_list);
+        options_box.append(&display_list);
         let options = gtk::MenuButton::builder()
             .icon_name("view-more-horizontal-symbolic")
             .tooltip_text("Tree Options")
-            .popover(&gtk::Popover::builder().child(&options_list).build())
+            .popover(&gtk::Popover::builder().child(&options_box).build())
             .direction(gtk::ArrowType::Up)
             .build();
         options.add_css_class("flat");
@@ -360,6 +410,7 @@ impl Ui {
             generations,
             labels_row,
             photos_row,
+            display,
             building: Cell::new(false),
             sidebar: RefCell::new(None),
             close_confirmed: Cell::new(false),
@@ -495,6 +546,7 @@ impl Ui {
                 });
             });
         }
+        self.connect_display();
         let ui = Rc::downgrade(self);
         self.labels_row.connect_active_notify(move |r| {
             if let Some(ui) = ui.upgrade()
@@ -740,12 +792,45 @@ impl Ui {
         self.edit(rebuild_sidebar, |e| e.update_person(id, person));
     }
 
+    /// Saves the name and colour options into the tree's settings as they change.
+    fn connect_display(self: &Rc<Self>) {
+        let d = &self.display;
+        let on_choice = |row: &adw::ComboRow, set: fn(&mut Settings, usize)| {
+            let ui = Rc::downgrade(self);
+            row.connect_selected_notify(move |r| {
+                if let Some(ui) = ui.upgrade()
+                    && !ui.building.get()
+                {
+                    let i = r.selected() as usize;
+                    ui.edit_settings(|s| set(s, i));
+                }
+            });
+        };
+        on_choice(&d.names, |s, i| s.names.show = NAME_SHOWS[i].1);
+        on_choice(&d.colour_by, |s, i| s.colour_by = COLOUR_BYS[i].1);
+        let on_switch = |row: &adw::SwitchRow, set: fn(&mut Settings, bool)| {
+            let ui = Rc::downgrade(self);
+            row.connect_active_notify(move |r| {
+                if let Some(ui) = ui.upgrade()
+                    && !ui.building.get()
+                {
+                    let on = r.is_active();
+                    ui.edit_settings(|s| set(s, on));
+                }
+            });
+        };
+        on_switch(&d.surname_first, |s, on| s.names.given_first = !on);
+        on_switch(&d.middle_names, |s, on| s.names.middle_names = on);
+        on_switch(&d.nicknames, |s, on| s.names.nicknames = on);
+    }
+
     fn edit_settings(self: &Rc<Self>, f: impl FnOnce(&mut Settings)) {
         let Some(mut settings) = self.with_tree(|t| t.settings.clone()) else {
             return;
         };
         f(&mut settings);
-        self.edit(false, |e| e.update_settings(settings));
+        // The sidebar shows hints that depend on settings (the colour label row).
+        self.edit(true, |e| e.update_settings(settings));
     }
 
     pub fn set_focus(self: &Rc<Self>, id: Id, keep_on_screen: bool) {
@@ -928,6 +1013,23 @@ impl Ui {
         }
         self.labels_row.set_active(st.show_labels);
         self.photos_row.set_active(st.show_photos);
+        let names = &tree.settings.names;
+        let d = &self.display;
+        d.names.set_selected(
+            NAME_SHOWS
+                .iter()
+                .position(|(_, s)| *s == names.show)
+                .unwrap_or(0) as u32,
+        );
+        d.surname_first.set_active(!names.given_first);
+        d.middle_names.set_active(names.middle_names);
+        d.nicknames.set_active(names.nicknames);
+        d.colour_by.set_selected(
+            COLOUR_BYS
+                .iter()
+                .position(|(_, c)| *c == tree.settings.colour_by)
+                .unwrap_or(0) as u32,
+        );
         self.building.set(false);
 
         if rebuild_sidebar {
@@ -1880,6 +1982,14 @@ impl Ui {
                         });
                     }
                 }
+                // Tree options, through their rows: `names=2`, `colourby=1`, `surnamefirst`.
+                "names" => self.display.names.set_selected(arg.parse().unwrap_or(0)),
+                "colourby" => self
+                    .display
+                    .colour_by
+                    .set_selected(arg.parse().unwrap_or(0)),
+                "surnamefirst" => self.display.surname_first.set_active(true),
+                "nicknames" => self.display.nicknames.set_active(true),
                 "undo" => self.undo_redo(true),
                 "redo" => self.undo_redo(false),
                 "light" => {

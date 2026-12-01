@@ -5,7 +5,6 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use bloodline_core::layout::{Layout, LineKind, PHOTO_SIZE, PHOTO_SPACE, PersonBox, Role};
-use bloodline_core::model::Gender;
 use bloodline_core::{Document, Id};
 use gtk::prelude::*;
 use gtk::{gdk, glib, pango};
@@ -24,28 +23,7 @@ fn rgb(hex: u32) -> Rgb {
 }
 
 fn fill_of(b: &PersonBox) -> Rgb {
-    let named = match b.colour.as_str() {
-        "pink" => Some(0xf6c3d5),
-        "red" => Some(0xf2a6a6),
-        "orange" => Some(0xf7c99b),
-        "yellow" => Some(0xf6e7a1),
-        "green" => Some(0xbfe3b4),
-        "blue" => Some(0xb5d0f2),
-        "purple" => Some(0xd3c1ec),
-        "white" => Some(0xffffff),
-        "silver" => Some(0xd8d8d8),
-        "gold" => Some(0xe9d48f),
-        "black" => Some(0x555555),
-        c => c
-            .strip_prefix('#')
-            .and_then(|h| u32::from_str_radix(h, 16).ok()),
-    };
-    rgb(named.unwrap_or(match b.gender {
-        Some(Gender::Female) => 0xfbe3ec,
-        Some(Gender::Male) => 0xdfeaf8,
-        Some(Gender::Other) => 0xeee6f6,
-        None => 0xefefef,
-    }))
+    rgb(b.fill.light_rgb())
 }
 
 /// Decodes the profile photos a layout shows into cairo surfaces.
@@ -199,9 +177,8 @@ pub fn draw(cr: &cairo::Context, layout: &Layout, photos: &HashMap<Id, cairo::Im
                 None => {
                     cr.set_source_rgba(1.0, 1.0, 1.0, 0.6);
                     let _ = cr.fill();
-                    let initials = bloodline_core::svg::initials(b);
                     text(
-                        &initials,
+                        &b.initials,
                         &font(18.0, true, false),
                         cx - r,
                         cy - 12.0,
@@ -215,8 +192,8 @@ pub fn draw(cr: &cairo::Context, layout: &Layout, photos: &HashMap<Id, cairo::Im
         let dark_text = rgb(0x1a1a1a);
         let dim = rgb(0x5e5e5e);
         for (t, f, size, colour) in [
-            (&b.given, font(13.5, true, false), 13.5, dark_text),
-            (&b.surname, font(13.5, true, false), 13.5, dark_text),
+            (&b.names[0], font(13.5, true, false), 13.5, dark_text),
+            (&b.names[1], font(13.5, true, false), 13.5, dark_text),
             (
                 &b.years,
                 font(11.5, false, false),

@@ -258,6 +258,11 @@ impl Person {
         self.deceased || !self.death.is_empty() || !self.burial.is_empty()
     }
 
+    /// The colour label as RGB: a named colour or `#rrggbb` (`format.md`), or `None`.
+    pub fn colour_rgb(&self) -> Option<u32> {
+        colour_rgb(&self.colour)
+    }
+
     /// "Given Surname", falling back to birth names, for lists and messages.
     pub fn display_name(&self) -> String {
         let given = if self.name.given.is_empty() {
@@ -277,6 +282,36 @@ impl Person {
             (false, false) => format!("{given} {surname}"),
         }
     }
+}
+
+/// The named colour labels, in the order apps offer them, with the RGB each is drawn in.
+pub const NAMED_COLOURS: [(&str, u32); 11] = [
+    ("pink", 0xf6c3d5),
+    ("red", 0xf2a6a6),
+    ("orange", 0xf7c99b),
+    ("yellow", 0xf6e7a1),
+    ("green", 0xbfe3b4),
+    ("blue", 0xb5d0f2),
+    ("purple", 0xd3c1ec),
+    ("white", 0xffffff),
+    ("silver", 0xd8d8d8),
+    ("gold", 0xe9d48f),
+    ("black", 0x555555),
+];
+
+/// A colour label as RGB: one of [`NAMED_COLOURS`] or `#rrggbb`.
+pub fn colour_rgb(label: &str) -> Option<u32> {
+    let label = label.trim();
+    if let Some((_, rgb)) = NAMED_COLOURS
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(label))
+    {
+        return Some(*rgb);
+    }
+    let hex = label.strip_prefix('#')?;
+    (hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit()))
+        .then(|| u32::from_str_radix(hex, 16).ok())
+        .flatten()
 }
 
 // ---- Partnership ----------------------------------------------------------------------------

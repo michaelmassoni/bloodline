@@ -7,9 +7,11 @@ use std::collections::BTreeMap;
 
 use bloodline_core::edit::{Clock, Editor, IdSource, Relative};
 use bloodline_core::layout::{
-    BOX_WIDTH, Layout, LayoutOptions, PARTNER_GAP, PersonBox, Role, layout,
+    BOX_WIDTH, Fill, Layout, LayoutOptions, PARTNER_GAP, PersonBox, Role, box_names, fill, layout,
 };
-use bloodline_core::model::{Gender, Id, ParentKind, Timestamp};
+use bloodline_core::model::{
+    ColourBy, Gender, Id, NameSettings, NameShow, ParentKind, Person, Timestamp,
+};
 use common::fixture;
 
 fn check_properties(l: &Layout, focus: Id) {
@@ -306,4 +308,115 @@ fn nobody_between_parent_couples() {
             check_parent_couples(&layout(e.tree(), focus, &opts), e.tree());
         }
     }
+}
+
+fn named(given: &str, surname: &str, birth_given: &str, birth_surname: &str) -> Person {
+    let mut p = Person::default();
+    p.name.given = given.into();
+    p.name.surname = surname.into();
+    p.name.birth_given = birth_given.into();
+    p.name.birth_surname = birth_surname.into();
+    p
+}
+
+fn names(p: &Person, f: impl FnOnce(&mut NameSettings)) -> ([String; 2], String) {
+    let mut s = NameSettings::default();
+    f(&mut s);
+    box_names(p, &s)
+}
+
+#[test]
+fn name_settings_word_the_box() {
+    let p = named("Mary Alice", "Smith", "", "Jones");
+    let lines = |r: ([String; 2], String)| r.0.map(|s| s.to_string());
+    assert_eq!(lines(names(&p, |_| {})), ["Mary Alice", "Smith"]);
+    assert_eq!(names(&p, |_| {}).1, "MS");
+    let birth = names(&p, |s| s.show = NameShow::Birth);
+    assert_eq!(birth.0, ["Mary Alice", "Jones"]);
+    assert_eq!(birth.1, "MJ");
+    assert_eq!(
+        names(&p, |s| s.show = NameShow::NowAndBirth).0,
+        ["Mary Alice", "Smith (Jones)"]
+    );
+    assert_eq!(
+        names(&p, |s| s.show = NameShow::BirthAndNow).0,
+        ["Mary Alice", "Jones (Smith)"]
+    );
+    assert_eq!(names(&p, |s| s.middle_names = false).0, ["Mary", "Smith"]);
+    assert_eq!(
+        names(&p, |s| s.given_first = false).0,
+        ["Smith", "Mary Alice"]
+    );
+
+    // Unchanged surnames aren't repeated, and either name stands in for a missing other.
+    let same = named("Tom", "Brown", "", "");
+    assert_eq!(
+        names(&same, |s| s.show = NameShow::NowAndBirth).0,
+        ["Tom", "Brown"]
+    );
+    assert_eq!(
+        names(&same, |s| s.show = NameShow::Birth).0,
+        ["Tom", "Brown"]
+    );
+    let birth_only = named("", "", "Ann", "Lee");
+    assert_eq!(names(&birth_only, |_| {}).0, ["Ann", "Lee"]);
+    assert_eq!(
+        names(&Person::default(), |_| {}),
+        (["".into(), "".into()], "".into())
+    );
+}
+
+#[test]
+fn nicknames_follow_the_given_names() {
+    let mut p = named("Robert James", "Hill", "", "");
+    p.name.nickname = "Bob".into();
+    assert_eq!(names(&p, |_| {}).0[0], "Robert James");
+    assert_eq!(names(&p, |s| s.nicknames = true).0[0], "Robert James “Bob”");
+    assert_eq!(
+        names(&p, |s| {
+            s.nicknames = true;
+            s.middle_names = false;
+        })
+        .0[0],
+        "Robert “Bob”"
+    );
+    p.name.nickname = "Robert".into();
+    assert_eq!(names(&p, |s| s.nicknames = true).0[0], "Robert James");
+}
+
+#[test]
+fn colour_by_picks_the_fill() {
+    let mut p = Person {
+        gender: Some(Gender::Female),
+        colour: "Green".into(),
+        ..Person::default()
+    };
+    assert_eq!(fill(&p, ColourBy::Gender), Fill::Female);
+    assert_eq!(fill(&p, ColourBy::Living), Fill::Living);
+    assert_eq!(fill(&p, ColourBy::Colour), Fill::Label(0xbfe3b4));
+    assert_eq!(fill(&p, ColourBy::None), Fill::Plain);
+    p.deceased = true;
+    p.colour = "#C0392B".into();
+    assert_eq!(fill(&p, ColourBy::Living), Fill::Deceased);
+    assert_eq!(fill(&p, ColourBy::Colour), Fill::Label(0xc0392b));
+    for bad in ["", "teal", "#12345", "#12345g", "c0392b"] {
+        p.colour = bad.into();
+        assert_eq!(fill(&p, ColourBy::Colour), Fill::Plain, "{bad}");
+    }
+    p.gender = None;
+    assert_eq!(fill(&p, ColourBy::Gender), Fill::UnknownGender);
+}
+
+#[test]
+fn layout_uses_the_tree_settings() {
+    let mut f = fixture();
+    let focus = f.ids["Ann"];
+    let mut s = f.e.tree().settings.clone();
+    s.names.given_first = false;
+    s.colour_by = ColourBy::None;
+    f.e.update_settings(s).unwrap();
+    let l = layout(f.e.tree(), focus, &LayoutOptions::default());
+    // Fixture people have only given names, so the surname line on top is empty.
+    assert_eq!(find(&l, focus).names, ["", "Ann"]);
+    assert!(l.boxes.iter().all(|b| b.fill == Fill::Plain));
 }
