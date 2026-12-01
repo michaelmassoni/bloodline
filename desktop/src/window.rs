@@ -8,8 +8,9 @@ use std::rc::Rc;
 use adw::prelude::*;
 use bloodline_core::edit::{EditError, Editor, IdSource, Relative};
 use bloodline_core::layout::{self, LayoutOptions};
+use bloodline_core::merge::{self, Conflict, Pick};
 use bloodline_core::model::{Gender, Id, Person, Settings, Timestamp, Tree};
-use bloodline_core::{file, svg};
+use bloodline_core::{file, svg, sync};
 use gtk::{gio, glib};
 
 use crate::canvas::Canvas;
@@ -29,6 +30,27 @@ pub struct Doc {
     pub editor: Editor,
     /// Where the document is saved; `None` for a new or imported tree.
     pub path: Option<PathBuf>,
+    /// The file's fingerprint when this app last read or wrote it: if the file's current
+    /// fingerprint differs, another device (or program) changed it.
+    pub fingerprint: Option<String>,
+    /// The last version in sync with the file: the base for three-way merges.
+    pub base: Option<Tree>,
+    /// Watches the file for changes made elsewhere.
+    pub monitor: Option<gio::FileMonitor>,
+}
+
+/// Where merge bases and backups are kept (`~/.local/share/bloodline`).
+fn data_root() -> PathBuf {
+    glib::user_data_dir().join("bloodline")
+}
+
+/// Where a merge brings changes from.
+#[derive(Debug, Clone)]
+enum Source {
+    /// The open file, changed on disk by something else.
+    Disk(PathBuf),
+    /// A conflict copy a sync service left beside the file.
+    Copy(PathBuf),
 }
 
 #[derive(Default)]
@@ -41,6 +63,15 @@ struct AppState {
 
 pub struct Ui {
     pub window: adw::ApplicationWindow,
+    /// The sidebar's pages: "person" and "calendar".
+    sidebar_stack: adw::ViewStack,
+    calendar: Rc<crate::calendar::CalendarPage>,
+    /// Offers to merge conflict copies a sync service left beside the file.
+    banner: adw::Banner,
+    /// Set while the conflict review dialog is open, so file changes wait for it.
+    reviewing: Cell<bool>,
+    /// A pending (debounced) check of the file after it changed on disk.
+    disk_check: RefCell<Option<glib::SourceId>>,
     state: RefCell<AppState>,
     canvas: Canvas,
     sidebar_slot: adw::Bin,
@@ -97,6 +128,7 @@ impl Ui {
         file_section.append(Some("New Tree"), Some("win.new"));
         file_section.append(Some("Open…"), Some("win.open"));
         file_section.append(Some("Import…"), Some("win.import"));
+        file_section.append(Some("Show Backups"), Some("win.show-backups"));
         menu.append_section(None, &file_section);
         let save_section = gio::Menu::new();
         save_section.append(Some("Save As…"), Some("win.save-as"));
@@ -119,6 +151,7 @@ impl Ui {
         menu.append_section(None, &save_section);
         let view_section = gio::Menu::new();
         view_section.append(Some("Show Sidebar"), Some("win.toggle-sidebar"));
+        view_section.append(Some("Calendar"), Some("win.show-calendar"));
         view_section.append(Some("About Bloodline"), Some("app.about"));
         menu.append_section(None, &view_section);
         let menu_button = gtk::MenuButton::builder()
@@ -218,8 +251,33 @@ impl Ui {
             .hscrollbar_policy(gtk::PolicyType::Never)
             .child(&sidebar_slot)
             .build();
+        // The sidebar has two pages: the selected person, and the calendar.
+        let calendar = crate::calendar::CalendarPage::new();
+        let sidebar_stack = adw::ViewStack::new();
+        sidebar_stack.add_titled_with_icon(
+            &sidebar_scroll,
+            Some("person"),
+            "Person",
+            "avatar-default-symbolic",
+        );
+        sidebar_stack.add_titled_with_icon(
+            &calendar.root,
+            Some("calendar"),
+            "Calendar",
+            "x-office-calendar-symbolic",
+        );
+        sidebar_stack.set_vexpand(true);
+        let switcher = adw::InlineViewSwitcher::builder()
+            .stack(&sidebar_stack)
+            .margin_top(6)
+            .margin_start(12)
+            .margin_end(12)
+            .build();
+        let sidebar_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        sidebar_box.append(&switcher);
+        sidebar_box.append(&sidebar_stack);
         let split = adw::OverlaySplitView::builder()
-            .sidebar(&sidebar_scroll)
+            .sidebar(&sidebar_box)
             .content(&overlay)
             .min_sidebar_width(300.0)
             .max_sidebar_width(400.0)
@@ -261,6 +319,9 @@ impl Ui {
 
         let toolbar = adw::ToolbarView::new();
         toolbar.add_top_bar(&header);
+        let banner = adw::Banner::new("");
+        banner.set_button_label(Some("Merge"));
+        toolbar.add_top_bar(&banner);
         toolbar.set_content(Some(&stack));
         let toasts = adw::ToastOverlay::new();
         toasts.set_child(Some(&toolbar));
@@ -300,6 +361,11 @@ impl Ui {
             building: Cell::new(false),
             sidebar: RefCell::new(None),
             close_confirmed: Cell::new(false),
+            sidebar_stack,
+            calendar,
+            banner,
+            reviewing: Cell::new(false),
+            disk_check: RefCell::new(None),
         });
         ui.connect(app);
         ui.refresh(None, true);
@@ -337,6 +403,7 @@ impl Ui {
         action("save", Box::new(|ui| ui.save(None::<fn(&Rc<Ui>)>)));
         action("save-as", Box::new(|ui| ui.save_as(None::<fn(&Rc<Ui>)>)));
         action("print", Box::new(|ui| ui.print()));
+        action("show-backups", Box::new(|ui| ui.show_backups()));
         for (name, kind) in [
             ("export-pdf", Export::Pdf),
             ("export-png", Export::Png),
@@ -379,6 +446,7 @@ impl Ui {
             ("win.home", &["<Alt>Home"]),
             ("win.find", &["<Control>f"]),
             ("win.toggle-sidebar", &["F9"]),
+            ("win.show-calendar", &["<Control>k"]),
         ] {
             app.set_accels_for_action(name, accels);
         }
@@ -431,6 +499,41 @@ impl Ui {
             {
                 ui.state.borrow_mut().show_labels = r.is_active();
                 ui.refresh(None, false);
+            }
+        });
+
+        let ui = Rc::downgrade(self);
+        self.sidebar_stack
+            .connect_visible_child_name_notify(move |_| {
+                if let Some(ui) = ui.upgrade() {
+                    ui.refresh_calendar();
+                }
+            });
+        let ui = Rc::downgrade(self);
+        self.calendar
+            .include_deceased
+            .connect_active_notify(move |_| {
+                if let Some(ui) = ui.upgrade() {
+                    ui.refresh_calendar();
+                }
+            });
+        action(
+            "show-calendar",
+            Box::new(|ui| {
+                let page = if ui.sidebar_stack.visible_child_name().as_deref() == Some("calendar") {
+                    "person"
+                } else {
+                    "calendar"
+                };
+                ui.split.set_show_sidebar(true);
+                ui.sidebar_stack.set_visible_child_name(page);
+            }),
+        );
+
+        let ui = Rc::downgrade(self);
+        self.banner.connect_button_clicked(move |_| {
+            if let Some(ui) = ui.upgrade() {
+                ui.merge_conflict_copy();
             }
         });
 
@@ -678,6 +781,7 @@ impl Ui {
 
     /// Brings every view up to date with the document.
     pub fn refresh(self: &Rc<Self>, keep: Option<Id>, rebuild_sidebar: bool) {
+        self.refresh_calendar();
         let (has_doc, can_undo, can_redo) = {
             let mut st = self.state.borrow_mut();
             let focus = st.focus;
@@ -766,6 +870,19 @@ impl Ui {
             self.rebuild_sidebar();
         } else {
             sidebar::update_header(&self.sidebar_slot, tree, focus);
+        }
+    }
+
+    /// Rebuilds the calendar page if it is showing.
+    fn refresh_calendar(self: &Rc<Self>) {
+        if self.sidebar_stack.visible_child_name().as_deref() != Some("calendar") {
+            return;
+        }
+        let st = self.state.borrow();
+        if let Some(doc) = st.doc.as_ref() {
+            crate::timed("show calendar", || {
+                self.calendar.show(self, doc.editor.tree())
+            });
         }
     }
 
@@ -887,11 +1004,25 @@ impl Ui {
                 .tree()
                 .living_people()
                 .any(|(_, p)| p.photo.is_some());
-            st.doc = Some(Doc { editor, path });
+            // The version just read is in sync with the file: it is the base for later merges.
+            let fingerprint = path.as_deref().and_then(sync::fingerprint_of);
+            let base = path.as_ref().map(|_| editor.tree().clone());
+            if let Some(b) = &base {
+                let _ = sync::store_base(&data_root(), b);
+            }
+            st.doc = Some(Doc {
+                editor,
+                path,
+                fingerprint,
+                base,
+                monitor: None,
+            });
             st.focus = focus;
         }
         self.close_confirmed.set(false);
         self.refresh(None, true);
+        self.start_monitor();
+        self.scan_conflict_copies();
         // The canvas may not have its size yet on first show; centre once it does.
         let ui = Rc::downgrade(self);
         glib::idle_add_local_once(move || {
@@ -1050,6 +1181,19 @@ impl Ui {
     }
 
     fn write_to(self: &Rc<Self>, path: &Path) -> bool {
+        // If something else changed the file since we read or wrote it, merge first: saving must
+        // never overwrite another device's changes. The merge saves again when it is done.
+        let changed_on_disk = {
+            let st = self.state.borrow();
+            st.doc.as_ref().is_some_and(|d| {
+                d.path.as_deref() == Some(path)
+                    && sync::fingerprint_of(path).is_some_and(|fp| Some(fp) != d.fingerprint)
+            })
+        };
+        if changed_on_disk {
+            self.merge_from(Source::Disk(path.to_owned()), true);
+            return false;
+        }
         let result = {
             let mut st = self.state.borrow_mut();
             let Some(doc) = st.doc.as_mut() else {
@@ -1058,19 +1202,34 @@ impl Ui {
             if doc.editor.is_read_only() {
                 Err("this file is read-only".to_owned())
             } else {
+                // Keep the version being replaced, in case it is ever needed again.
+                if let Ok(old) = std::fs::read(path) {
+                    let stamp = glib::DateTime::now_local()
+                        .and_then(|d| d.format("%Y%m%d-%H%M%S"))
+                        .map(|s| s.to_string())
+                        .unwrap_or_default();
+                    let _ = sync::backup(&data_root(), doc.editor.tree().id, &old, &stamp);
+                }
                 match file::save(doc.editor.document(), path) {
                     Ok(()) => {
                         doc.editor.mark_saved();
+                        doc.fingerprint = sync::fingerprint_of(path);
+                        doc.base = Some(doc.editor.tree().clone());
+                        let _ = sync::store_base(&data_root(), doc.editor.tree());
+                        let moved = doc.path.as_deref() != Some(path);
                         doc.path = Some(path.to_owned());
-                        Ok(())
+                        Ok(moved)
                     }
                     Err(e) => Err(e.to_string()),
                 }
             }
         };
         match result {
-            Ok(()) => {
+            Ok(moved) => {
                 remember(path);
+                if moved {
+                    self.start_monitor();
+                }
                 self.update_title();
                 true
             }
@@ -1079,6 +1238,303 @@ impl Ui {
                 false
             }
         }
+    }
+
+    // ---- Sync safety ----------------------------------------------------------------------
+
+    /// Watches the open file, so changes saved by another device are merged in promptly.
+    fn start_monitor(self: &Rc<Self>) {
+        let mut st = self.state.borrow_mut();
+        let Some(doc) = st.doc.as_mut() else { return };
+        doc.monitor = None;
+        let Some(path) = doc.path.clone() else { return };
+        let Ok(monitor) = gio::File::for_path(&path)
+            .monitor_file(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE)
+        else {
+            return;
+        };
+        let ui = Rc::downgrade(self);
+        monitor.connect_changed(move |_, _, _, _| {
+            let Some(ui) = ui.upgrade() else { return };
+            // Sync tools write in several steps: wait until they have finished.
+            if let Some(id) = ui.disk_check.borrow_mut().take() {
+                id.remove();
+            }
+            let weak = Rc::downgrade(&ui);
+            let id =
+                glib::timeout_add_local_once(std::time::Duration::from_millis(800), move || {
+                    if let Some(ui) = weak.upgrade() {
+                        ui.disk_check.borrow_mut().take();
+                        ui.check_disk();
+                    }
+                });
+            *ui.disk_check.borrow_mut() = Some(id);
+        });
+        doc.monitor = Some(monitor);
+    }
+
+    /// Merges in the file's changes if something else changed it.
+    fn check_disk(self: &Rc<Self>) {
+        if self.reviewing.get() {
+            return;
+        }
+        let path = {
+            let st = self.state.borrow();
+            let Some(doc) = st.doc.as_ref() else { return };
+            let Some(path) = doc.path.clone() else { return };
+            match sync::fingerprint_of(&path) {
+                Some(fp) if Some(&fp) != doc.fingerprint.as_ref() => path,
+                _ => return,
+            }
+        };
+        self.merge_from(Source::Disk(path), false);
+    }
+
+    /// Merges another version of the tree into the open one. Without conflicts this happens at
+    /// once; otherwise the user reviews them first. With `then_save`, saves afterwards.
+    fn merge_from(self: &Rc<Self>, source: Source, then_save: bool) {
+        let path = match &source {
+            Source::Disk(p) | Source::Copy(p) => p.clone(),
+        };
+        let theirs = match file::open(&path) {
+            Ok(o) => o.document,
+            Err(e) => {
+                return self.toast(&format!("Couldn't read {}: {e}", display_name(&path)));
+            }
+        };
+        let base = match &source {
+            Source::Disk(_) => self
+                .state
+                .borrow()
+                .doc
+                .as_ref()
+                .and_then(|d| d.base.clone()),
+            Source::Copy(_) => self
+                .state
+                .borrow()
+                .doc
+                .as_ref()
+                .and_then(|d| sync::base_for_copy(&data_root(), d.editor.tree(), &theirs.tree)),
+        };
+        let result = {
+            let st = self.state.borrow();
+            let Some(doc) = st.doc.as_ref() else { return };
+            merge::merge(base.as_ref(), doc.editor.tree(), &theirs.tree)
+        };
+        let merged = match result {
+            Ok(m) => m,
+            Err(e) => {
+                return self.toast(&format!(
+                    "Couldn't merge {}: {}",
+                    display_name(&path),
+                    window_text(&e.to_string())
+                ));
+            }
+        };
+        if merged.conflicts.is_empty() {
+            self.finish_merge(&source, base.as_ref(), theirs, merged.tree, then_save);
+            return;
+        }
+        self.reviewing.set(true);
+        let ui = Rc::downgrade(self);
+        self.review_conflicts(&merged.tree, merged.conflicts, move |picks| {
+            let Some(ui) = ui.upgrade() else { return };
+            ui.reviewing.set(false);
+            let Some(picks) = picks else {
+                if then_save {
+                    ui.toast("Not saved: the file has changes from another device to review first");
+                }
+                return;
+            };
+            let result = {
+                let st = ui.state.borrow();
+                let Some(doc) = st.doc.as_ref() else { return };
+                merge::apply_picks(base.as_ref(), doc.editor.tree(), &theirs.tree, &picks)
+            };
+            match result {
+                Ok(m) => ui.finish_merge(&source, base.as_ref(), theirs, m.tree, then_save),
+                Err(e) => ui.toast(&format!("Couldn't merge: {e}")),
+            }
+        });
+    }
+
+    /// Applies a finished merge to the open tree.
+    fn finish_merge(
+        self: &Rc<Self>,
+        source: &Source,
+        _base: Option<&Tree>,
+        theirs: bloodline_core::Document,
+        merged: Tree,
+        then_save: bool,
+    ) {
+        let applied = {
+            let mut st = self.state.borrow_mut();
+            let Some(doc) = st.doc.as_mut() else { return };
+            let was_dirty = doc.editor.is_dirty();
+            let unchanged = doc.editor.tree() == &merged;
+            let media = merge::merge_media(doc.editor.document(), &theirs);
+            let result = if unchanged {
+                Ok(())
+            } else {
+                doc.editor.apply_merged(merged.clone(), media)
+            };
+            if let Source::Disk(path) = source {
+                // The file's version is now part of the open tree.
+                doc.fingerprint = sync::fingerprint_of(path);
+                doc.base = Some(theirs.tree.clone());
+                let _ = sync::store_base(&data_root(), &theirs.tree);
+                if !was_dirty && doc.editor.tree() == &theirs.tree {
+                    doc.editor.mark_saved();
+                }
+            }
+            result.map(|()| !unchanged)
+        };
+        match applied {
+            Err(e) => self.toast(&format!("Couldn't merge: {e}")),
+            Ok(changed) => {
+                if let Source::Copy(copy) = source {
+                    let stashed = sync::stash_conflict_copy(&data_root(), merged.id, copy);
+                    if crate::profiling() {
+                        eprintln!("[profile] stash {copy:?} -> {stashed:?}");
+                    }
+                    if let Err(e) = stashed {
+                        self.toast(&format!(
+                            "Merged, but couldn't move the conflicting copy into backups: {e}"
+                        ));
+                    }
+                    self.scan_conflict_copies();
+                }
+                if changed {
+                    self.toast(match source {
+                        Source::Disk(_) => "Updated with changes from another device",
+                        Source::Copy(_) => "Merged the conflicting copy. Save to keep the result.",
+                    });
+                }
+                self.refresh(None, true);
+                if then_save && let Source::Disk(path) = source {
+                    self.write_to(path);
+                }
+            }
+        }
+    }
+
+    /// Shows the fields changed differently on both sides and lets the user pick per field.
+    /// Calls `done` with the picks, or `None` if the user postpones.
+    fn review_conflicts(
+        self: &Rc<Self>,
+        tree: &Tree,
+        conflicts: Vec<Conflict>,
+        done: impl FnOnce(Option<Vec<Conflict>>) + 'static,
+    ) {
+        let list = gtk::ListBox::new();
+        list.add_css_class("boxed-list");
+        list.set_selection_mode(gtk::SelectionMode::None);
+        let mut choices = Vec::new();
+        for c in &conflicts {
+            let (who, what, ours, theirs) = merge::describe(tree, c);
+            let bx = gtk::Box::new(gtk::Orientation::Vertical, 6);
+            bx.set_margin_top(10);
+            bx.set_margin_bottom(10);
+            bx.set_margin_start(12);
+            bx.set_margin_end(12);
+            let title = gtk::Label::builder()
+                .label(format!("{who} · {what}"))
+                .xalign(0.0)
+                .wrap(true)
+                .build();
+            title.add_css_class("heading");
+            let mine = gtk::CheckButton::with_label(&format!("This device: {ours}"));
+            let other = gtk::CheckButton::with_label(&format!("Other device: {theirs}"));
+            other.set_group(Some(&mine));
+            mine.set_active(c.pick == Pick::Ours);
+            other.set_active(c.pick == Pick::Theirs);
+            bx.append(&title);
+            bx.append(&mine);
+            bx.append(&other);
+            list.append(&bx);
+            choices.push(other);
+        }
+        let scroll = gtk::ScrolledWindow::builder()
+            .child(&list)
+            .propagate_natural_height(true)
+            .max_content_height(380)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .build();
+        let dialog = adw::AlertDialog::new(
+            Some("Changed on Two Devices"),
+            Some(
+                "These details were changed differently here and on another device. Choose which to keep.",
+            ),
+        );
+        dialog.set_extra_child(Some(&scroll));
+        dialog.add_responses(&[("later", "_Not Now"), ("merge", "_Merge")]);
+        dialog.set_response_appearance("merge", adw::ResponseAppearance::Suggested);
+        dialog.set_default_response(Some("merge"));
+        dialog.set_close_response("later");
+        dialog.choose(Some(&self.window), gio::Cancellable::NONE, move |r| {
+            if r != "merge" {
+                return done(None);
+            }
+            let picks = conflicts
+                .into_iter()
+                .zip(choices)
+                .map(|(mut c, other)| {
+                    c.pick = if other.is_active() {
+                        Pick::Theirs
+                    } else {
+                        Pick::Ours
+                    };
+                    c
+                })
+                .collect();
+            done(Some(picks));
+        });
+    }
+
+    /// Shows a banner when a sync service left conflict copies beside the open file.
+    fn scan_conflict_copies(self: &Rc<Self>) {
+        let copies = self
+            .state
+            .borrow()
+            .doc
+            .as_ref()
+            .and_then(|d| d.path.clone())
+            .map(|p| sync::conflict_copies(&p))
+            .unwrap_or_default();
+        self.banner.set_title(&match copies.len() {
+            0 => String::new(),
+            1 => "Your sync service left a conflicting copy of this tree".to_owned(),
+            n => format!("Your sync service left {n} conflicting copies of this tree"),
+        });
+        self.banner.set_revealed(!copies.is_empty());
+    }
+
+    /// Merges the oldest conflict copy into the open tree.
+    fn merge_conflict_copy(self: &Rc<Self>) {
+        let copy = self
+            .state
+            .borrow()
+            .doc
+            .as_ref()
+            .and_then(|d| d.path.clone())
+            .and_then(|p| sync::conflict_copies(&p).into_iter().next());
+        if let Some(copy) = copy {
+            self.merge_from(Source::Copy(copy), false);
+        }
+    }
+
+    /// Opens the folder of automatic backups for the open tree.
+    fn show_backups(self: &Rc<Self>) {
+        let Some(id) = self.with_tree(|t| t.id) else {
+            return;
+        };
+        let dir = sync::backups_dir(&data_root(), id);
+        let _ = std::fs::create_dir_all(&dir);
+        gtk::FileLauncher::new(Some(&gio::File::for_path(&dir))).launch(
+            Some(&self.window),
+            gio::Cancellable::NONE,
+            |_| {},
+        );
     }
 
     /// The current view's layout, as drawn on screen.
@@ -1264,9 +1720,35 @@ impl Ui {
     /// Developer hook for automated checks: runs `;`-separated steps such as
     /// `new`, `focus=Nicki`, `add=daughter`, `name=Ada`, `undo`, `redo`, `light`, `dark`.
     pub fn run_script(self: &Rc<Self>, script: &str) {
-        for step in script.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+        let steps: Vec<&str> = script
+            .split(';')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        for (i, step) in steps.iter().enumerate() {
             let (cmd, arg) = step.split_once('=').unwrap_or((step, ""));
             match cmd {
+                "wait" => {
+                    // Run the remaining steps later.
+                    let rest = steps[i + 1..].join(";");
+                    let ui = Rc::downgrade(self);
+                    let ms = arg.parse().unwrap_or(500);
+                    glib::timeout_add_local_once(std::time::Duration::from_millis(ms), move || {
+                        if let Some(ui) = ui.upgrade() {
+                            ui.run_script(&rest);
+                        }
+                    });
+                    return;
+                }
+                "save" => self.save(None::<fn(&Rc<Ui>)>),
+                "dump" => {
+                    // Print the focused person's name, for checking merges.
+                    let name = self.focus().and_then(|f| {
+                        self.with_tree(|t| t.person(f).map(|p| p.display_name()))
+                            .flatten()
+                    });
+                    eprintln!("[dump] focus: {}", name.unwrap_or_default());
+                }
                 "new" => self.new_tree(),
                 "saveas" => {
                     self.write_to(Path::new(arg));
@@ -1312,6 +1794,8 @@ impl Ui {
                 }
                 "pan" => self.canvas.demo_pan(arg.parse().unwrap_or(1000)),
                 "frames" => self.canvas.record_frames(arg.parse().unwrap_or(1000)),
+                "mergecopy" => self.merge_conflict_copy(),
+                "calendar" => self.sidebar_stack.set_visible_child_name("calendar"),
                 "undo" => self.undo_redo(true),
                 "redo" => self.undo_redo(false),
                 "light" => {
@@ -1355,4 +1839,12 @@ impl Ui {
             }
         }
     }
+}
+
+/// Lower-cases the first letter of an error so it reads well after a colon.
+fn window_text(s: &str) -> String {
+    let mut c = s.chars();
+    c.next()
+        .map(|f| f.to_lowercase().chain(c).collect())
+        .unwrap_or_default()
 }

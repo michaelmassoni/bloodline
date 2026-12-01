@@ -4,6 +4,7 @@
 //! engine, the tree layout and import/export live here. The desktop (GTK4) and Android
 //! (Compose, via UniFFI) apps only draw what this crate computes. See `docs/`.
 
+pub mod calendar;
 pub mod date;
 pub mod edit;
 pub mod file;
@@ -11,10 +12,12 @@ pub mod gedcom;
 pub mod import;
 pub mod index;
 pub mod layout;
+pub mod merge;
 pub mod model;
 pub mod photo;
 pub mod relationship;
 pub mod svg;
+pub mod sync;
 pub mod validate;
 
 pub use date::{DatePoint, FuzzyDate};

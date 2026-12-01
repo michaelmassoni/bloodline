@@ -191,6 +191,30 @@ impl Txn<'_> {
         self.changes.push(T::change(id, before, Some(value)));
     }
 
+    /// Sets a record exactly as given (or removes it), without touching its timestamps.
+    fn raw<T: Stored>(&mut self, id: Id, value: Option<T>) {
+        let before = T::map(self.tree).get(&id).cloned();
+        if before == value {
+            return;
+        }
+        set(self.tree, id, value.clone());
+        self.changes.push(T::change(id, before, value));
+    }
+
+    /// Makes one collection match `new` exactly.
+    fn raw_all<T: Stored>(&mut self, new: &BTreeMap<Id, T>) {
+        let mut ids: Vec<Id> = T::map(self.tree)
+            .keys()
+            .chain(new.keys())
+            .copied()
+            .collect();
+        ids.sort();
+        ids.dedup();
+        for id in ids {
+            self.raw(id, new.get(&id).cloned());
+        }
+    }
+
     fn delete<T: Stored>(&mut self, id: Id) {
         if let Some(existing) = T::map(self.tree).get(&id).filter(|r| !r.is_deleted()) {
             let t = existing.tombstone(self.now);
@@ -638,6 +662,32 @@ impl Editor {
         })
     }
 
+    // ---- Merging --------------------------------------------------------------------------
+
+    /// Replaces the tree with a merged version (see [`crate::merge`]) as one undoable step.
+    /// Records are taken exactly as merged; media files are added to the document.
+    pub fn apply_merged(
+        &mut self,
+        tree: Tree,
+        media: BTreeMap<String, Vec<u8>>,
+    ) -> Result<(), EditError> {
+        for (name, bytes) in media {
+            self.document.media.entry(name).or_insert(bytes);
+        }
+        let name = tree.name.clone();
+        self.run("Merge changes", |t| {
+            t.raw_all(&tree.people);
+            t.raw_all(&tree.partnerships);
+            t.raw_all(&tree.parent_sets);
+            t.raw_all(&tree.fields);
+            t.raw_all(&tree.media);
+            t.settings(tree.settings.clone());
+            Ok(())
+        })?;
+        self.document.tree.name = name;
+        Ok(())
+    }
+
     // ---- Photos ---------------------------------------------------------------------------
 
     /// Sets a person's profile photo from image bytes (prepared by [`crate::photo::prepare`]).
@@ -986,5 +1036,32 @@ mod photo_tests {
         e.undo();
         assert_eq!(e.tree().people[&me].photo, Some(first));
         assert!(!e.tree().media[&first].meta.deleted);
+    }
+}
+
+#[cfg(test)]
+mod merge_tests {
+    use super::*;
+
+    #[test]
+    fn apply_merged_is_one_exact_undoable_step() {
+        let (mut a, me) = Editor::new_tree(
+            "T",
+            IdSource::Sequential(0),
+            Clock::Stepping(Timestamp::from_millis(0)),
+        );
+        let start = a.tree().clone();
+        let mut b = Editor::new(a.document().clone(), false);
+        b.ids = IdSource::Sequential(500);
+        b.add_relative(me, Relative::Parent, None).unwrap();
+        let target = b.tree().clone();
+        a.apply_merged(target.clone(), BTreeMap::new()).unwrap();
+        assert_eq!(
+            a.tree(),
+            &target,
+            "records taken exactly, timestamps included"
+        );
+        assert_eq!(a.undo(), Some("Merge changes"));
+        assert_eq!(a.tree(), &start);
     }
 }
