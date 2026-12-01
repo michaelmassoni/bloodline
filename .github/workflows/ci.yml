@@ -32,3 +32,12 @@ jobs:
           nix shell nixpkgs#xvfb-run -c xvfb-run -a env BLOODLINE_SCREENSHOT=$PWD/smoke.png \
             timeout 60 ./result/bin/bloodline-desktop
           test -s smoke.png
+
+  # The Android app: Gradle builds the Rust library for each ABI, generates the UniFFI Kotlin
+  # bindings and compiles the app, all inside the flake's Android shell.
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+      - run: nix develop .#android -c sh -c 'cd android && gradle --no-daemon assembleDebug lintDebug'
