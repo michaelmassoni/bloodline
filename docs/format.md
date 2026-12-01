@@ -70,29 +70,34 @@ without changes gives a byte-identical `tree.json`, so diffs show only real edit
 
 ### Dates (`FuzzyDate`)
 
-A string in a subset of EDTF (ISO 8601-2, level 1):
+A string in a subset of EDTF (ISO 8601-2):
 
 | Example | Meaning |
 |---|---|
 | `1968-07-14` | exact day |
 | `1968-07` | some time in July 1968 |
 | `1968` | some time in 1968 |
+| `XXXX-11-06` | 6 November, year unknown (a birthday with no year) |
+| `1968-XX-14` | the 14th of an unknown month in 1968 |
 | `1968~` / `1968-07~` | approximately |
 | `1968?` | uncertain (recorded but unsure) |
+| `1968%` | approximate and uncertain |
 | `../1968` | before 1968 |
 | `1968/..` | after 1968 |
-| `1960/1965` | between 1960 and 1965 |
-| `-0044-03-15` | 15 March 44 BCE |
+| `1960/1965-03` | between 1960 and March 1965 |
+| `-0027-03-30` | 30 March 27 BCE |
+| `Y12345` | years with more than four digits |
 
 - All dates are Gregorian. Years have at least four digits. A leading minus means BCE as
-  historians count it (`-0044` is 44 BCE), not ISO astronomical numbering.
+  historians count it (`-0027` is 27 BCE), not ISO astronomical numbering.
+- `X` marks a whole unknown component: `XXXX` for the year, `XX` for the month. A known day
+  needs a month component, and a known month needs a year component.
+- `~`, `?` and `%` apply to the whole date they end. In a range, each end has its own.
 - An event can carry a `datePhrase` alongside or instead of `date` for anything that doesn't fit,
   such as "Easter 1903" or "shortly after the war". It is shown as written and not used for sorting.
-- A day without a month cannot be represented in EDTF. FamilyScript's `19680014` imports as
-  `1968` with `datePhrase` "14th, month unknown".
 - **Sort key:** year × 10000 + month × 100 + day, with unknown parts as 0. This matches
-  FamilyScript, so siblings order the same way in both apps. Before, after and between sort by
-  their known end.
+  FamilyScript, so siblings order the same way in both apps. A date with an unknown year has no
+  sort key. Before, after and between sort by their first known end.
 
 ### `Event`
 
@@ -180,7 +185,8 @@ cover the whole history (married, divorced, remarried).
 - `current`: `true` for a current partnership, `false` for a former one (ex, widowed and so on).
 - `kind`: `married`, `engaged`, `relationship`, `friendship`, `divorced`, `separated`, `annulled`,
   `remarried`, `reconciled` or `other` (with `kindDescription`). This is the partnership's status as
-  shown, and the events hold the dates.
+  shown, and the events hold the dates. Missing means unspecified, shown as "partner".
+- `current` is always written, even when `false`.
 - `order` sorts a person's partners when drawing them (lower first). If absent, the order is by
   start or marriage date.
 - Two people who share a child but have no partnership record are drawn as former partners, as in
@@ -313,7 +319,7 @@ The FamilyScript importer is exact. Every FamilyScript fact has a home:
 | `z` | `deceased` |
 | `b`+`v`, `d`+`y`+`Z`, `F`+`U` | `birth`, `death` + `deathCause`, `burial` |
 | `O` | `birthOrder` |
-| `R` | `pet` |
+| `R` (`1`, a known type such as `dog`, or `o<text>`) | `pet` ("Pet", the type, or the text); a pet's `m`/`f`/`X`… ids become a `ParentSet` of kind `owner` |
 | `G` / `H` | `colour` / `flag` |
 | `e w B P t k u a C` | `contact.*` |
 | `j E I A o` | `bio.*` |
@@ -321,7 +327,13 @@ The FamilyScript importer is exact. Every FamilyScript fact has a home:
 | `r` (image id) | `photo` → `media` (if `image-<id>.jpg` sits next to the file) |
 | `m`/`f`/`V`, `X`/`Y`/`W`, `K`/`L`/`Q` | `ParentSet` ranks 1, 2, 3 (`V` etc. → `kind`) |
 | `s` (current partner) and `p` lines | `Partnership` (`e2` or mutual `s` → `current: true`) |
-| `p` line `g` | `kind` |
+| `p` line `g` (`o<text>` → `other` + `kindDescription`) | `kind` |
 | `p` line `b r m+w t n+y s d a f z` | `events.start`, `engagement`, `marriage`, `restart`, `remarriage`, `separation`, `divorce`, `annulment`, `end`, `finalEnd` |
 
 GEDCOM mapping is written when that importer is built (milestone 5).
+
+FamilyScript dates convert as follows. `YYYYMMDD` (years of 4 to 9 digits) becomes EDTF, with `00`
+or `0000` parts becoming `X`s or being dropped from the end. The `B` prefix (BCE) becomes a minus.
+The suffixes `~` (approximate), `>` (before) and `<` (after) become `~`, `../d` and `d/..`. A
+hyphenated range `a-b` becomes `a/b`. For example, `00001106` → `XXXX-11-06`,
+`20050400~` → `2005-04~`, `B00270330` → `-0027-03-30`, `19530000>` → `../1953`.

@@ -12,7 +12,9 @@ name = "bloodline"
 path = "src/main.rs"
 
 [dependencies]
+anyhow = "1.0.105"
 bloodline-core = { path = "../core" }
+clap = { version = "4.6.10", features = ["derive"] }
 
 [lints]
 workspace = true

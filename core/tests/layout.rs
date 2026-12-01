@@ -1,0 +1,233 @@
+//! Layout checks: concrete placements on the fixture family, and properties that must hold for
+//! any tree (no overlaps, deterministic, each person drawn once).
+
+mod common;
+
+use std::collections::BTreeMap;
+
+use bloodline_core::edit::{Clock, Editor, IdSource, Relative};
+use bloodline_core::layout::{
+    BOX_WIDTH, Layout, LayoutOptions, PARTNER_GAP, PersonBox, Role, layout,
+};
+use bloodline_core::model::{Gender, Id, ParentKind, Timestamp};
+use common::fixture;
+
+fn check_properties(l: &Layout, focus: Id) {
+    assert!(
+        l.boxes
+            .iter()
+            .any(|b| b.person == focus && b.role == Role::Focus)
+    );
+    let mut seen = BTreeMap::new();
+    for b in &l.boxes {
+        assert!(
+            b.x.is_finite() && b.y.is_finite() && b.x >= -0.001 && b.y >= -0.001,
+            "{b:?}"
+        );
+        if b.role != Role::Ghost {
+            assert!(
+                seen.insert(b.person, ()).is_none(),
+                "{} drawn twice",
+                b.person
+            );
+        }
+    }
+    for (i, a) in l.boxes.iter().enumerate() {
+        for b in &l.boxes[i + 1..] {
+            if a.y == b.y {
+                assert!(
+                    (a.x - b.x).abs() >= BOX_WIDTH + PARTNER_GAP - 0.001,
+                    "overlap: {} at {} and {} at {}",
+                    a.person,
+                    a.x,
+                    b.person,
+                    b.x
+                );
+            }
+        }
+    }
+    for line in &l.lines {
+        assert!(line.points.len() >= 2);
+        assert!(
+            line.points
+                .iter()
+                .all(|(x, y)| x.is_finite() && y.is_finite())
+        );
+    }
+}
+
+fn find(l: &Layout, id: Id) -> &PersonBox {
+    l.box_of(id).unwrap_or_else(|| panic!("{id} not in layout"))
+}
+
+#[test]
+fn fixture_from_me() {
+    let f = fixture();
+    let tree = f.e.tree();
+    let me = f.id("Me");
+    let opts = LayoutOptions {
+        show_labels: true,
+        ..LayoutOptions::default()
+    };
+    let l = layout(tree, me, &opts);
+    check_properties(&l, me);
+
+    let b = |n: &str| find(&l, f.id(n));
+    // Parents a row up, father left of mother, centred over their children.
+    assert!(b("Don").y < b("Me").y && b("Don").y == b("Mary").y);
+    assert!(b("Don").x < b("Mary").x);
+    // Siblings on my row, in birth order: Sue (1985) before me, twin Tom after.
+    assert_eq!(b("Sue").y, b("Me").y);
+    assert!(b("Sue").x < b("Me").x);
+    // My husband sits right beside me.
+    assert_eq!(b("Hugo").y, b("Me").y);
+    assert!((b("Hugo").x - (b("Me").x + BOX_WIDTH + PARTNER_GAP)).abs() < 0.001);
+    // Children below, grandchildren further down.
+    assert!(b("Kim").y > b("Me").y && b("Gabe").y > b("Kim").y);
+    // Grandparents two rows up; the paternal ones on the left.
+    assert!(b("Al").y < b("Don").y);
+    assert!(b("Gus").y < b("Al").y);
+    // Aunt Ann sits on the father's (left) side.
+    assert!(b("Ann").x < b("Don").x);
+    // Labels are filled in.
+    assert_eq!(b("Ann").label, "aunt");
+    assert_eq!(b("Me").label, "you");
+    // A step child gets a dashed line from the step set when both ends are drawn? Fay is a
+    // foster child with Me as only parent: she hangs under me.
+    assert!(b("Fay").y > b("Me").y);
+}
+
+#[test]
+fn generation_limits() {
+    let f = fixture();
+    let me = f.id("Me");
+    let opts = LayoutOptions {
+        parents: 1,
+        children: 1,
+        others: 0,
+        show_labels: false,
+    };
+    let l = layout(f.e.tree(), me, &opts);
+    check_properties(&l, me);
+    assert!(l.box_of(f.id("Don")).is_some());
+    assert!(
+        l.box_of(f.id("Al")).is_none(),
+        "grandparents beyond the limit"
+    );
+    assert!(l.box_of(f.id("Kim")).is_some());
+    assert!(
+        l.box_of(f.id("Gabe")).is_none(),
+        "grandchildren beyond the limit"
+    );
+    assert!(
+        l.box_of(f.id("Sue")).is_none(),
+        "no siblings with others = 0"
+    );
+}
+
+#[test]
+fn every_focus_in_the_fixture() {
+    let f = fixture();
+    let tree = f.e.tree();
+    for opts in [
+        LayoutOptions::default(),
+        LayoutOptions {
+            parents: 5,
+            children: 5,
+            others: 3,
+            show_labels: true,
+        },
+        LayoutOptions {
+            parents: 0,
+            children: 0,
+            others: 0,
+            show_labels: false,
+        },
+    ] {
+        for (&id, _) in tree.living_people() {
+            let l = layout(tree, id, &opts);
+            check_properties(&l, id);
+            assert_eq!(l, layout(tree, id, &opts), "deterministic");
+        }
+    }
+}
+
+/// A small deterministic random number generator, so the property test needs no crates.
+struct Lcg(u64);
+
+impl Lcg {
+    fn next(&mut self, n: usize) -> usize {
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        ((self.0 >> 33) as usize) % n
+    }
+}
+
+fn random_tree(seed: u64, steps: usize) -> (Editor, Vec<Id>) {
+    let mut rng = Lcg(seed);
+    let (mut e, me) = Editor::new_tree(
+        "Random",
+        IdSource::Sequential(seed as u128 * 1_000_000),
+        Clock::Stepping(Timestamp::from_millis(0)),
+    );
+    let mut people = vec![me];
+    for _ in 0..steps {
+        let who = people[rng.next(people.len())];
+        let gender = [Some(Gender::Female), Some(Gender::Male), None][rng.next(3)];
+        let result = match rng.next(10) {
+            0..=2 => e.add_relative(who, Relative::Parent, gender),
+            3 | 4 => e.add_relative(
+                who,
+                Relative::Partner {
+                    current: rng.next(3) > 0,
+                },
+                gender,
+            ),
+            5..=7 => {
+                let partners = e.tree().partnerships_of(who);
+                let with = partners
+                    .get(rng.next(partners.len() + 1))
+                    .and_then(|(_, p)| p.other(who));
+                e.add_relative(who, Relative::Child { with }, gender)
+            }
+            8 => e.add_relative(who, Relative::Sibling, gender),
+            _ => {
+                // Occasional odd links: cousin marriages, step and adoptive parent sets.
+                let other = people[rng.next(people.len())];
+                if rng.next(2) == 0 {
+                    e.link_partners(who, other, true).map(|_| other)
+                } else {
+                    e.set_parents(who, 2, vec![other], ParentKind::Step, String::new())
+                        .map(|_| other)
+                }
+            }
+        };
+        if let Ok(id) = result
+            && !people.contains(&id)
+        {
+            people.push(id);
+        }
+    }
+    (e, people)
+}
+
+#[test]
+fn random_trees_hold_the_properties() {
+    for seed in 1..=40 {
+        let (e, people) = random_tree(seed, 60);
+        let tree = e.tree();
+        for (i, &focus) in people.iter().enumerate().step_by(7) {
+            let opts = LayoutOptions {
+                parents: 1 + (i % 4) as u8,
+                children: 1 + (i % 3) as u8,
+                others: (i % 3) as u8,
+                show_labels: i % 2 == 0,
+            };
+            let l = layout(tree, focus, &opts);
+            check_properties(&l, focus);
+            assert_eq!(l, layout(tree, focus, &opts), "seed {seed}: deterministic");
+        }
+    }
+}

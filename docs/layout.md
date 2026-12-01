@@ -44,6 +44,9 @@ From the focus F:
 - Each person is drawn at most once. If someone would appear twice (cousin marriage, pedigree
   collapse), the second place gets a small **ghost** box joined to the real one by a `ghostLink`
   line. Clicking the ghost focuses the real box.
+- **Half-relatives:** when `others` ≥ 1, each shown ancestor also gets their other partners
+  beside them (on the outer side: left for the father's side, right for the mother's), with the
+  children of those partnerships (half-siblings of the person below) under them.
 - **Secondary parent sets** (ranks 2 and 3) are drawn as `childOther` lines to those parents when
   they are already on screen. Otherwise they are listed in the sidebar only.
 
@@ -57,7 +60,10 @@ The tree is laid out in two halves that share F's row.
    as a tidy tree (Reingold–Tilford with Walker's linear-time improvements): it places subtrees
    left to right, pushes each one against the right contour of the previous, and centres parents
    over their children.
-2. **Up half:** a tidy tree growing upward. Each ancestor couple sits above their child on the
+2. **Up half:** a tree growing upward. The father's side is placed as close to centred over
+   the children as the contours allow, but may only move left; the mother's side sits right
+   beside him where there is room, and may only move right. Neither side is ever pushed into
+   boxes already placed. Each ancestor couple sits above their child on the
    direct line. Collateral siblings sit beside that child (older to the left, younger to the
    right, by the birth sort key), each with their own small down-tree of `others − 1`
    generations. Father's side goes to the left and mother's side to the right; for same-sex or
