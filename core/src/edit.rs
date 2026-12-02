@@ -237,11 +237,17 @@ impl Txn<'_> {
     }
 
     fn new_person(&mut self, gender: Option<Gender>) -> Id {
+        self.new_person_named(gender, "")
+    }
+
+    /// A new person with only a gender and (possibly empty) surname.
+    fn new_person_named(&mut self, gender: Option<Gender>, surname: &str) -> Id {
         let id = self.new_id();
-        let person = Person {
+        let mut person = Person {
             gender,
             ..Person::default()
         };
+        person.name.surname = surname.to_owned();
         self.put(id, person);
         id
     }
@@ -462,6 +468,74 @@ impl Editor {
         relative: Relative,
         gender: Option<Gender>,
     ) -> Result<Id, EditError> {
+        self.add_relative_named(of, relative, gender, String::new())
+    }
+
+    /// What the apps' Add buttons do: [`Editor::add_relative`] with the family's defaults, as
+    /// one undo step.
+    /// - A new child is also the child of the person's current partner, when there is exactly one.
+    /// - New relatives take the family surname: a child the person's surname, a sibling or a
+    ///   father the person's birth surname.
+    pub fn add_family_member(
+        &mut self,
+        of: Id,
+        relative: Relative,
+        gender: Option<Gender>,
+    ) -> Result<Id, EditError> {
+        let p = self.tree().person(of).ok_or(EditError::NoSuchPerson)?;
+        let birth = if p.name.birth_surname.is_empty() {
+            &p.name.surname
+        } else {
+            &p.name.birth_surname
+        };
+        let surname = match relative {
+            Relative::Child { .. } => p.name.surname.clone(),
+            Relative::Sibling => birth.clone(),
+            Relative::Parent if gender == Some(Gender::Male) => birth.clone(),
+            _ => String::new(),
+        };
+        let relative = match relative {
+            Relative::Child { with: None } => {
+                let current: Vec<Id> = self
+                    .tree()
+                    .partnerships_of(of)
+                    .into_iter()
+                    .filter(|(_, p)| p.current)
+                    .filter_map(|(_, p)| p.other(of))
+                    .collect();
+                Relative::Child {
+                    with: (current.len() == 1).then(|| current[0]),
+                }
+            }
+            r => r,
+        };
+        self.add_relative_named(of, relative, gender, surname)
+    }
+
+    /// Makes someone already in the tree a parent of `child` ("Existing parent…"): they join
+    /// the child's first parents, keeping that set's kind.
+    pub fn add_existing_parent(&mut self, child: Id, parent: Id) -> Result<(), EditError> {
+        let (mut parents, kind, description) = self
+            .tree()
+            .parent_sets_of(child)
+            .into_iter()
+            .find(|(_, s)| s.rank == 1)
+            .map(|(_, s)| (s.parents.clone(), s.kind(), s.kind_description.clone()))
+            .unwrap_or((Vec::new(), ParentKind::Biological, String::new()));
+        if parents.contains(&parent) {
+            return Ok(());
+        }
+        parents.push(parent);
+        self.set_parents(child, 1, parents, kind, description)
+    }
+
+    fn add_relative_named(
+        &mut self,
+        of: Id,
+        relative: Relative,
+        gender: Option<Gender>,
+        surname: String,
+    ) -> Result<Id, EditError> {
         self.require(of)?;
         match relative {
             Relative::Parent => self.run("Add parent", |t| {
@@ -473,7 +547,7 @@ impl Editor {
                 match primary.map(|(id, s)| (id, s.clone())) {
                     Some((_, s)) if s.parents.len() >= 2 => Err(EditError::TooManyParents),
                     Some((set_id, mut s)) => {
-                        let parent = t.new_person(gender);
+                        let parent = t.new_person_named(gender, &surname);
                         let other = s.parents.first().copied();
                         s.parents = sorted([s.parents, vec![parent]].concat());
                         t.put(set_id, s);
@@ -486,7 +560,7 @@ impl Editor {
                         Ok(parent)
                     }
                     None => {
-                        let parent = t.new_person(gender);
+                        let parent = t.new_person_named(gender, &surname);
                         let rank = next_free_rank(t.tree, of).ok_or(EditError::BadRank)?;
                         t.new_parent_set(of, vec![parent], ParentKind::Biological, rank);
                         Ok(parent)
@@ -494,7 +568,7 @@ impl Editor {
                 }
             }),
             Relative::Partner { current } => self.run("Add partner", |t| {
-                let partner = t.new_person(gender);
+                let partner = t.new_person_named(gender, &surname);
                 t.new_partnership(of, partner, current);
                 Ok(partner)
             }),
@@ -506,7 +580,7 @@ impl Editor {
                     }
                 }
                 self.run("Add child", |t| {
-                    let child = t.new_person(gender);
+                    let child = t.new_person_named(gender, &surname);
                     let parents = [Some(of), with].into_iter().flatten().collect();
                     t.new_parent_set(child, parents, ParentKind::Biological, 1);
                     Ok(child)
@@ -520,7 +594,7 @@ impl Editor {
                     .find(|(_, s)| s.rank == 1)
                     .ok_or(EditError::NoParents)?;
                 let (parents, kind) = (primary.parents.clone(), primary.kind());
-                let sibling = t.new_person(gender);
+                let sibling = t.new_person_named(gender, &surname);
                 t.new_parent_set(sibling, parents, kind, 1);
                 Ok(sibling)
             }),
@@ -950,6 +1024,47 @@ impl Editor {
     }
 }
 
+/// Whether the Add button for `relative` applies to `of`: a parent needs a free place among
+/// their first parents, and a sibling needs a parent to share.
+pub fn can_add(tree: &Tree, of: Id, relative: Relative) -> bool {
+    let parents = tree
+        .parent_sets_of(of)
+        .into_iter()
+        .find(|(_, s)| s.rank == 1)
+        .map_or(0, |(_, s)| s.parents.len());
+    match relative {
+        Relative::Parent => parents < 2,
+        Relative::Sibling => parents > 0,
+        _ => true,
+    }
+}
+
+/// People who can't be chosen as an existing partner of `person`: themselves and their
+/// partners already.
+pub fn not_partner_choices(tree: &Tree, person: Id) -> Vec<Id> {
+    std::iter::once(person)
+        .chain(
+            tree.partnerships_of(person)
+                .into_iter()
+                .filter_map(|(_, p)| p.other(person)),
+        )
+        .collect()
+}
+
+/// People who can't be chosen as an existing parent of `person`: themselves and their first
+/// parents already. (Choosing a descendant is refused by [`Editor::set_parents`].)
+pub fn not_parent_choices(tree: &Tree, person: Id) -> Vec<Id> {
+    let mut out = vec![person];
+    if let Some((_, s)) = tree
+        .parent_sets_of(person)
+        .into_iter()
+        .find(|(_, s)| s.rank == 1)
+    {
+        out.extend(s.parents.iter().copied());
+    }
+    out
+}
+
 fn next_free_rank(tree: &Tree, child: Id) -> Option<u8> {
     let used: Vec<u8> = tree
         .parent_sets_of(child)
@@ -992,6 +1107,99 @@ mod tests {
             Err(EditError::TooManyParents)
         );
         assert!(validate(e.tree()).is_empty());
+    }
+
+    fn named(e: &mut Editor, id: Id, surname: &str, birth_surname: &str) {
+        let mut p = e.tree().people[&id].clone();
+        p.name.surname = surname.into();
+        p.name.birth_surname = birth_surname.into();
+        e.update_person(id, p).unwrap();
+    }
+
+    #[test]
+    fn family_members_take_the_family_surname_in_one_step() {
+        let (mut e, me) = editor();
+        named(&mut e, me, "Reyes", "Hale");
+        let undo_before = e.undo.len();
+        let son = e
+            .add_family_member(me, Relative::Child { with: None }, Some(Gender::Male))
+            .unwrap();
+        assert_eq!(e.undo.len(), undo_before + 1, "one undo step");
+        assert_eq!(e.tree().people[&son].name.surname, "Reyes");
+        assert_eq!(
+            e.add_family_member(me, Relative::Sibling, Some(Gender::Female)),
+            Err(EditError::NoParents)
+        );
+        let dad = e
+            .add_family_member(me, Relative::Parent, Some(Gender::Male))
+            .unwrap();
+        assert_eq!(e.tree().people[&dad].name.surname, "Hale");
+        let mum = e
+            .add_family_member(me, Relative::Parent, Some(Gender::Female))
+            .unwrap();
+        assert_eq!(e.tree().people[&mum].name.surname, "");
+        let sister = e
+            .add_family_member(me, Relative::Sibling, Some(Gender::Female))
+            .unwrap();
+        assert_eq!(e.tree().people[&sister].name.surname, "Hale");
+        let partner = e
+            .add_family_member(me, Relative::Partner { current: true }, None)
+            .unwrap();
+        assert_eq!(e.tree().people[&partner].name.surname, "");
+        assert_eq!(e.undo_label(), Some("Add partner"));
+        e.undo();
+        assert!(e.tree().person(partner).is_none());
+    }
+
+    #[test]
+    fn a_new_child_shares_the_only_current_partner() {
+        let (mut e, me) = editor();
+        let a = e
+            .add_relative(me, Relative::Partner { current: true }, None)
+            .unwrap();
+        let child = e
+            .add_family_member(me, Relative::Child { with: None }, None)
+            .unwrap();
+        assert_eq!(
+            e.tree().parent_sets_of(child)[0].1.parents,
+            sorted(vec![me, a])
+        );
+        // With two current partners it can't tell, so the child has one parent.
+        e.add_relative(me, Relative::Partner { current: true }, None)
+            .unwrap();
+        let other = e
+            .add_family_member(me, Relative::Child { with: None }, None)
+            .unwrap();
+        assert_eq!(e.tree().parent_sets_of(other)[0].1.parents, vec![me]);
+    }
+
+    #[test]
+    fn add_buttons_and_existing_people() {
+        let (mut e, me) = editor();
+        assert!(can_add(e.tree(), me, Relative::Parent));
+        assert!(!can_add(e.tree(), me, Relative::Sibling));
+        let child = e
+            .add_relative(me, Relative::Child { with: None }, None)
+            .unwrap();
+        assert_eq!(
+            e.add_existing_parent(me, child),
+            Err(EditError::OwnAncestor)
+        );
+        let mum = e
+            .add_relative(me, Relative::Parent, Some(Gender::Female))
+            .unwrap();
+        assert!(can_add(e.tree(), me, Relative::Sibling));
+        assert_eq!(not_parent_choices(e.tree(), me), vec![me, mum]);
+        let friend = e.add_person(None).unwrap();
+        e.add_existing_parent(me, friend).unwrap();
+        assert_eq!(
+            e.tree().parent_sets_of(me)[0].1.parents,
+            sorted(vec![mum, friend])
+        );
+        assert!(!can_add(e.tree(), me, Relative::Parent));
+        assert_eq!(not_partner_choices(e.tree(), me), vec![me]);
+        e.link_partners(me, friend, true).unwrap();
+        assert_eq!(not_partner_choices(e.tree(), me), vec![me, friend]);
     }
 
     #[test]

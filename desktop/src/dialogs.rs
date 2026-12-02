@@ -4,9 +4,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use adw::prelude::*;
-use bloodline_core::layout;
+use bloodline_core::describe;
 use bloodline_core::model::Id;
-use bloodline_core::relationship::Relations;
 
 use crate::window::Ui;
 
@@ -17,26 +16,9 @@ pub fn pick_person(
     exclude: Vec<Id>,
     done: impl Fn(&Rc<Ui>, Id) + 'static,
 ) {
-    let Some(mut people) = ui.with_tree(|t| {
-        let rel = t.perspective().map(|me| Relations::new(t, me));
-        t.living_people()
-            .filter(|(id, _)| !exclude.contains(id))
-            .map(|(id, p)| {
-                let mut sub = Vec::new();
-                if let Some(r) = &rel {
-                    sub.push(r.describe(*id));
-                }
-                let years = layout::years(p);
-                if !years.is_empty() {
-                    sub.push(years);
-                }
-                (*id, p.display_name(), sub.join(" · "))
-            })
-            .collect::<Vec<_>>()
-    }) else {
+    let Some(people) = ui.with_tree(|t| describe::people(t, &exclude)) else {
         return;
     };
-    people.sort_by_key(|p| p.1.to_lowercase());
 
     let search = gtk::SearchEntry::builder()
         .placeholder_text("Search by name")
@@ -51,28 +33,21 @@ pub fn pick_person(
     list.set_margin_end(12);
     list.set_margin_bottom(12);
     list.set_selection_mode(gtk::SelectionMode::None);
-    for (id, name, sub) in &people {
+    for l in &people {
         let row = adw::ActionRow::builder()
-            .title(name.as_str())
-            .subtitle(sub.as_str())
+            .title(l.name.as_str())
+            .subtitle(l.detail.as_str())
             .use_markup(false)
             .activatable(true)
-            .name(id.to_string())
+            .name(l.id.to_string())
             .build();
         list.append(&row);
     }
-    let names: Vec<String> = people
-        .iter()
-        .map(|(_, n, s)| format!("{n} {s}").to_lowercase())
-        .collect();
+    let people = std::rc::Rc::new(people);
     let s = search.clone();
     list.set_filter_func(move |row| {
-        let q = s.text().to_lowercase();
         let i = row.index() as usize;
-        q.is_empty()
-            || names
-                .get(i)
-                .is_some_and(|n| q.split_whitespace().all(|w| n.contains(w)))
+        people.get(i).is_some_and(|l| l.matches(&s.text()))
     });
     let l = list.clone();
     search.connect_search_changed(move |_| l.invalidate_filter());

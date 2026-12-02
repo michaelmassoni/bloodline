@@ -10,7 +10,7 @@ use bloodline_core::edit::{EditError, Editor, IdSource, Relative};
 use bloodline_core::layout::{self, LayoutOptions};
 use bloodline_core::merge::{self, Conflict, Pick};
 use bloodline_core::model::{ColourBy, Gender, Id, NameShow, Person, Settings, Timestamp, Tree};
-use bloodline_core::{file, svg, sync};
+use bloodline_core::{describe, file, svg, sync};
 use gtk::{gio, glib};
 
 use crate::canvas::Canvas;
@@ -859,49 +859,7 @@ impl Ui {
 
     pub fn add_relative(self: &Rc<Self>, relative: Relative, gender: Option<Gender>) {
         let Some(focus) = self.focus() else { return };
-        // A new child is the child of the person and their current partner, if there is one.
-        let relative = match relative {
-            Relative::Child { with: None } => Relative::Child {
-                with: self
-                    .with_tree(|t| {
-                        let current: Vec<Id> = t
-                            .partnerships_of(focus)
-                            .into_iter()
-                            .filter(|(_, p)| p.current)
-                            .filter_map(|(_, p)| p.other(focus))
-                            .collect();
-                        (current.len() == 1).then(|| current[0])
-                    })
-                    .flatten(),
-            },
-            r => r,
-        };
-        let surname = self
-            .with_tree(|t| {
-                let p = t.person(focus)?;
-                let birth = if p.name.birth_surname.is_empty() {
-                    &p.name.surname
-                } else {
-                    &p.name.birth_surname
-                };
-                match relative {
-                    Relative::Child { .. } => Some(p.name.surname.clone()),
-                    Relative::Sibling => Some(birth.clone()),
-                    Relative::Parent if gender == Some(Gender::Male) => Some(birth.clone()),
-                    _ => None,
-                }
-            })
-            .flatten()
-            .unwrap_or_default();
-        let new = self.edit(false, |e| {
-            let id = e.add_relative(focus, relative, gender)?;
-            if !surname.is_empty() {
-                let mut p = e.tree().people[&id].clone();
-                p.name.surname = surname;
-                e.update_person(id, p)?;
-            }
-            Ok(id)
-        });
+        let new = self.edit(false, |e| e.add_family_member(focus, relative, gender));
         if let Some(id) = new {
             self.set_focus(id, false);
             sidebar::focus_first_field(&self.sidebar_slot);
@@ -1108,34 +1066,15 @@ impl Ui {
         while let Some(row) = self.search_results.row_at_index(0) {
             self.search_results.remove(&row);
         }
-        let q = query.trim().to_lowercase();
-        let matches: Vec<(Id, String, String)> = if q.is_empty() {
+        let matches: Vec<(Id, String, String)> = if query.trim().is_empty() {
             Vec::new()
         } else {
             self.with_tree(|t| {
-                let mut m: Vec<(Id, String, String)> = t
-                    .living_people()
-                    .filter(|(_, p)| {
-                        let n = &p.name;
-                        [
-                            &n.given,
-                            &n.surname,
-                            &n.birth_given,
-                            &n.birth_surname,
-                            &n.nickname,
-                        ]
-                        .iter()
-                        .map(|s| s.to_lowercase())
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                        .contains(&q)
-                            || p.display_name().to_lowercase().contains(&q)
-                    })
-                    .map(|(id, p)| (*id, p.display_name(), layout::years(p)))
-                    .collect();
-                m.sort_by(|a, b| a.1.cmp(&b.1));
-                m.truncate(8);
-                m
+                describe::search(t, query, &[])
+                    .into_iter()
+                    .take(8)
+                    .map(|l| (l.id, l.name, l.detail))
+                    .collect()
             })
             .unwrap_or_default()
         };
