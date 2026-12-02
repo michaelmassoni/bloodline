@@ -5,10 +5,14 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
+import android.provider.DocumentsContract
+import android.provider.OpenableColumns
 import android.os.Process
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.content.edit
+import androidx.core.net.toUri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.michaelmassoni.bloodline.core.BloodlineException
@@ -57,9 +61,14 @@ data class TreeState(
     val conflicts: List<ConflictInfo>? = null,
     /** Why the last save failed, until a save succeeds. */
     val saveError: String? = null,
+    /** The open file. */
+    val file: Uri? = null,
 ) {
     val editable get() = layout != null && !readOnly && canWrite
 }
+
+/** A tree the app can reopen: one the user picked or created and can still read. */
+data class RecentTree(val uri: Uri, val name: String, val file: String, val location: String)
 
 /** Which screen is showing. The tree is always underneath, with the focused person in a sheet. */
 sealed interface Page {
@@ -99,8 +108,17 @@ class TreeViewModel(app: Application) : AndroidViewModel(app) {
     private val _state = MutableStateFlow(TreeState())
     val state: StateFlow<TreeState> = _state.asStateFlow()
 
+    private val _recent = MutableStateFlow<List<RecentTree>>(emptyList())
+
+    /** Trees opened before, most recent first, for switching between them. */
+    val recent: StateFlow<List<RecentTree>> = _recent.asStateFlow()
+
     private val _pages = MutableStateFlow<List<Page>>(listOf(Page.Tree))
     val pages: StateFlow<List<Page>> = _pages.asStateFlow()
+
+    init {
+        loadRecent()
+    }
 
     // ---- Files ----------------------------------------------------------------------------
 
@@ -164,7 +182,9 @@ class TreeViewModel(app: Application) : AndroidViewModel(app) {
             canWrite = canWrite(uri),
             issues = s.issues(),
             focus = s.startPerson(),
+            file = uri,
         )
+        note(uri, s.treeName())
         withContext(core) { refresh() }
     }
 
@@ -181,6 +201,70 @@ class TreeViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         prefs.edit { putString(LAST_FILE, uri.toString()) }
+    }
+
+    private fun persisted(): Set<Uri> =
+        getApplication<Application>().contentResolver.persistedUriPermissions
+            .filter { it.isReadPermission }.map { it.uri }.toSet()
+
+    private fun recentEntries(): List<Pair<Uri, String>> =
+        prefs.getString(RECENT, null).orEmpty().lines().mapNotNull { line ->
+            val parts = line.split('\t', limit = 2)
+            if (parts.size == 2) parts[0].toUri() to parts[1] else null
+        }
+
+    /** Puts [uri] at the top of the recent trees, if the app can open it again later. */
+    private fun note(uri: Uri, name: String) {
+        if (uri !in persisted()) return
+        val entries = listOf(uri to name) + recentEntries().filter { it.first != uri }
+        prefs.edit {
+            putString(
+                RECENT,
+                entries.take(MAX_RECENT).joinToString("\n") { (u, n) -> "$u\t${n.replace(Regex("[\t\n]"), " ")}" },
+            )
+        }
+        loadRecent()
+    }
+
+    private fun loadRecent() {
+        viewModelScope.launch {
+            _recent.value = withContext(Dispatchers.IO) {
+                val granted = persisted()
+                recentEntries().filter { it.first in granted }.map { (u, n) -> describe(u, n) }
+            }
+        }
+    }
+
+    /** The file's name and, as far as Android says, which folder or app it is in. */
+    private fun describe(uri: Uri, name: String): RecentTree {
+        val app = getApplication<Application>()
+        val file = runCatching {
+            app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+        }.getOrNull() ?: uri.lastPathSegment.orEmpty().substringAfterLast('/')
+        val authority = uri.authority.orEmpty()
+        val location = when (authority) {
+            "com.android.externalstorage.documents" -> {
+                // Document ids here are "volume:path/to/file".
+                val id = runCatching { DocumentsContract.getDocumentId(uri) }.getOrDefault("")
+                val volume = id.substringBefore(':')
+                val folder = id.substringAfter(':', "").substringBeforeLast('/', "")
+                val root = if (volume == "primary") "Internal storage" else volume
+                if (folder.isEmpty()) root else "$root/$folder"
+            }
+            "com.android.providers.downloads.documents" -> "Downloads"
+            else -> {
+                val pm = app.packageManager
+                val provider = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    pm.resolveContentProvider(authority, PackageManager.ComponentInfoFlags.of(0))
+                } else {
+                    ("DEPRECATION")
+                    pm.resolveContentProvider(authority, 0)
+                }
+                provider?.applicationInfo?.loadLabel(pm)?.toString() ?: authority
+            }
+        }
+        return RecentTree(uri, name, file, location)
     }
 
     private fun canWrite(uri: Uri): Boolean =
@@ -459,6 +543,8 @@ class TreeViewModel(app: Application) : AndroidViewModel(app) {
 
     companion object {
         private const val LAST_FILE = "last-file"
+        private const val RECENT = "recent-files"
+        private const val MAX_RECENT = 10
         private const val SAVE_DELAY_MS = 1500L
 
         private fun stamp(): String = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(Date())

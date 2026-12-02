@@ -1,6 +1,7 @@
 package io.github.michaelmassoni.bloodline
 
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -17,6 +18,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,13 +30,16 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -43,6 +48,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LoadingIndicator
@@ -78,6 +84,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
@@ -140,6 +147,7 @@ fun BloodlineTheme(content: @Composable () -> Unit) {
 fun BloodlineScreen(model: TreeViewModel) {
     val state by model.state.collectAsStateWithLifecycle()
     val pages by model.pages.collectAsStateWithLifecycle()
+    val recent by model.recent.collectAsStateWithLifecycle()
     val choices = remember { choices() }
     val snackbar = remember { SnackbarHostState() }
 
@@ -156,7 +164,7 @@ fun BloodlineScreen(model: TreeViewModel) {
     var shownPick by remember { mutableStateOf(pick) }
     if (pick != null) shownPick = pick
     Box(Modifier.fillMaxSize()) {
-        TreeScreen(model, state, pages, choices, snackbar)
+        TreeScreen(model, state, pages, recent, choices, snackbar)
         AnimatedVisibility(
             visible = pick != null,
             enter = slideInVertically(MaterialTheme.motionScheme.defaultSpatialSpec()) { it / 6 } +
@@ -177,6 +185,7 @@ private fun TreeScreen(
     model: TreeViewModel,
     state: TreeState,
     pages: List<Page>,
+    recent: List<RecentTree>,
     choices: Choices,
     snackbar: SnackbarHostState,
 ) {
@@ -190,7 +199,6 @@ private fun TreeScreen(
     val creator = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/vnd.bloodline+zip"),
     ) { uri -> uri?.let { model.create(pendingName, it) } }
-    var menu by remember { mutableStateOf(false) }
 
     // The sheet is pulled up exactly when a person page is open, whichever moved first: the
     // model (a tap, a new relative) or the user's finger (a swipe).
@@ -231,7 +239,13 @@ private fun TreeScreen(
         topBar = {
             TopAppBar(
                 title = {
-                    Text(state.name.ifEmpty { "Bloodline" }, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    TreeSwitcher(
+                        state = state,
+                        recent = recent,
+                        onOpen = { model.open(it, persist = false) },
+                        onOpenFile = openFile,
+                        onNew = { newName = "" },
+                    )
                 },
                 actions = {
                     if (state.layout != null) {
@@ -242,17 +256,6 @@ private fun TreeScreen(
                         IconButton(onClick = model::goHome) {
                             Icon(Icons.Filled.Home, contentDescription = "Back to start")
                         }
-                    }
-                    IconButton(onClick = { menu = true }) {
-                        Icon(Icons.Filled.MoreVert, contentDescription = "More")
-                    }
-                    DropdownMenu(
-                        expanded = menu,
-                        onDismissRequest = { menu = false },
-                        shape = MaterialTheme.shapes.large,
-                    ) {
-                        DropdownMenuItem(text = { Text("Open…") }, onClick = { menu = false; openFile() })
-                        DropdownMenuItem(text = { Text("New family tree…") }, onClick = { menu = false; newName = "" })
                     }
                 },
             )
@@ -325,6 +328,75 @@ private fun TreeScreen(
                 creator.launch("$pendingName.bloodline")
             },
         )
+    }
+}
+
+/**
+ * The tree's name, which opens a list of the trees opened before (with where each file is) and
+ * the ways to open or start another.
+ */
+@Composable
+private fun TreeSwitcher(
+    state: TreeState,
+    recent: List<RecentTree>,
+    onOpen: (Uri) -> Unit,
+    onOpenFile: () -> Unit,
+    onNew: () -> Unit,
+) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        Row(
+            Modifier
+                .offset(x = (-8).dp)
+                .clip(MaterialTheme.shapes.large)
+                .clickable { open = true }
+                .padding(start = 8.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                state.name.ifEmpty { "Bloodline" },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            Icon(Icons.Filled.ArrowDropDown, contentDescription = "Family trees")
+        }
+        DropdownMenu(
+            expanded = open,
+            onDismissRequest = { open = false },
+            shape = MaterialTheme.shapes.large,
+            modifier = Modifier.widthIn(min = 240.dp, max = 340.dp),
+        ) {
+            for (tree in recent) {
+                val current = tree.uri == state.file
+                DropdownMenuItem(
+                    text = {
+                        Column(Modifier.padding(vertical = 6.dp)) {
+                            Text(tree.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                listOf(tree.file, tree.location).filter { it.isNotEmpty() }.joinToString(" · "),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    },
+                    trailingIcon = if (current) {
+                        { Icon(Icons.Filled.Check, contentDescription = "Open now") }
+                    } else {
+                        null
+                    },
+                    onClick = {
+                        open = false
+                        if (!current) onOpen(tree.uri)
+                    },
+                )
+            }
+            if (recent.isNotEmpty()) HorizontalDivider(Modifier.padding(vertical = 4.dp))
+            DropdownMenuItem(text = { Text("Open…") }, onClick = { open = false; onOpenFile() })
+            DropdownMenuItem(text = { Text("New family tree…") }, onClick = { open = false; onNew() })
+        }
     }
 }
 

@@ -3,7 +3,6 @@ package io.github.michaelmassoni.bloodline
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -16,7 +15,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
@@ -179,25 +177,18 @@ private fun Header(model: TreeViewModel, d: PersonDetails, state: TreeState, exp
     val choosePhoto = {
         photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
     }
-    val avatar by animateDpAsState(
-        if (expanded) 64.dp else 48.dp,
-        MaterialTheme.motionScheme.defaultSpatialSpec(),
-        label = "avatar",
-    )
 
     Row(
         Modifier
             .fillMaxWidth()
             .clickable { if (expanded) model.collapse() else model.show(id) }
-            .padding(start = 20.dp, end = 8.dp, bottom = 16.dp)
-            // Room for the larger avatar, so the header (and where the sheet rests) keeps its height.
-            .heightIn(min = 64.dp),
+            .padding(start = 20.dp, end = 8.dp, bottom = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Avatar(
             d.initials,
             state.photos[d.photo],
-            avatar,
+            48.dp,
             Modifier.clickable(enabled = expanded && editable, onClick = choosePhoto),
         )
         Column(Modifier.weight(1f).padding(horizontal = 16.dp)) {
