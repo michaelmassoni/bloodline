@@ -10,50 +10,17 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use adw::prelude::*;
-use bloodline_core::FuzzyDate;
-use bloodline_core::edit::Relative;
-use bloodline_core::layout;
-use bloodline_core::model::{
-    ColourBy, Event, Gender, Id, NAMED_COLOURS, ParentKind, Partnership, PartnershipKind, Person,
-    Tree,
+use bloodline_core::describe::{
+    self, DATE_HINT, DATE_KEPT_AS_TEXT, GENDERS, PARENT_KINDS, PARTNERSHIP_KINDS, date_text,
+    partnership_status,
 };
-use bloodline_core::relationship::Relations;
+use bloodline_core::edit::{self, Relative};
+use bloodline_core::model::{
+    ColourBy, Event, Gender, Id, NAMED_COLOURS, Partnership, Person, Tree,
+};
 use gtk::glib;
 
 use crate::window::Ui;
-
-const PARTNERSHIP_KINDS: [(&str, Option<PartnershipKind>); 11] = [
-    ("Partner", None),
-    ("Married", Some(PartnershipKind::Married)),
-    ("Engaged", Some(PartnershipKind::Engaged)),
-    ("Relationship", Some(PartnershipKind::Relationship)),
-    ("Friendship", Some(PartnershipKind::Friendship)),
-    ("Divorced", Some(PartnershipKind::Divorced)),
-    ("Separated", Some(PartnershipKind::Separated)),
-    ("Annulled", Some(PartnershipKind::Annulled)),
-    ("Remarried", Some(PartnershipKind::Remarried)),
-    ("Reconciled", Some(PartnershipKind::Reconciled)),
-    ("Other", Some(PartnershipKind::Other)),
-];
-
-const PARENT_KINDS: [(&str, ParentKind); 9] = [
-    ("Biological", ParentKind::Biological),
-    ("Adopted", ParentKind::Adopted),
-    ("Foster", ParentKind::Foster),
-    ("Step", ParentKind::Step),
-    ("Guardian", ParentKind::Guardian),
-    ("Surrogate", ParentKind::Surrogate),
-    ("Godparent", ParentKind::Godparent),
-    ("Owner (pets)", ParentKind::Owner),
-    ("Other", ParentKind::Other),
-];
-
-const GENDERS: [Option<Gender>; 4] = [
-    None,
-    Some(Gender::Female),
-    Some(Gender::Male),
-    Some(Gender::Other),
-];
 
 /// Finds a descendant widget by its widget name.
 fn find(root: &gtk::Widget, name: &str) -> Option<gtk::Widget> {
@@ -71,20 +38,11 @@ fn find(root: &gtk::Widget, name: &str) -> Option<gtk::Widget> {
 }
 
 fn header_text(tree: &Tree, focus: Id) -> (String, String) {
-    let Some(p) = tree.person(focus) else {
-        return (String::new(), String::new());
-    };
-    let mut sub = Vec::new();
-    match tree.perspective() {
-        Some(me) if me == focus => sub.push("You".to_owned()),
-        Some(me) => sub.push(format!("Your {}", Relations::new(tree, me).describe(focus))),
-        None => {}
-    }
-    let years = layout::years(p);
-    if !years.is_empty() {
-        sub.push(years);
-    }
-    (p.display_name(), sub.join(" · "))
+    let name = tree
+        .person(focus)
+        .map(Person::display_name)
+        .unwrap_or_default();
+    (name, describe::subtitle(tree, focus))
 }
 
 /// Updates the name and subtitle at the top after an edit.
@@ -152,27 +110,11 @@ fn entry(
     row
 }
 
-fn date_text(e: &Event) -> String {
-    match &e.date {
-        Some(d) => d.to_human(),
-        None => e.date_phrase.clone(),
-    }
-}
-
 /// Applies typed date text to an event: understood dates are stored as dates, anything
 /// else is kept as written (and not used for sorting).
 fn set_date(ui: &Rc<Ui>, e: &mut Event, text: &str) {
-    let text = text.trim();
-    if text.is_empty() {
-        e.date = None;
-        e.date_phrase.clear();
-    } else if let Some(d) = FuzzyDate::parse_human(text) {
-        e.date = Some(d);
-        e.date_phrase.clear();
-    } else {
-        e.date = None;
-        e.date_phrase = text.to_owned();
-        ui.toast("Saved the date as text: Bloodline didn't recognise it as a date");
+    if !describe::set_date_text(e, text) {
+        ui.toast(DATE_KEPT_AS_TEXT);
     }
 }
 
@@ -187,18 +129,6 @@ fn combo(title: &str, options: &[&str], selected: usize) -> adw::ComboRow {
         .model(&gtk::StringList::new(options))
         .selected(selected as u32)
         .build()
-}
-
-fn partnership_status(p: &Partnership) -> String {
-    let kind = PARTNERSHIP_KINDS
-        .iter()
-        .find(|(_, k)| *k == p.kind)
-        .map_or("Partner", |(n, _)| n);
-    if p.current {
-        kind.to_owned()
-    } else {
-        format!("{kind} · former")
-    }
 }
 
 fn edit_partnership(ui: &Rc<Ui>, id: Id, f: impl FnOnce(&mut Partnership)) {
@@ -296,9 +226,7 @@ fn date_field(ui: &Rc<Ui>, title: &str, event: fn(&mut Person) -> &mut Event) ->
         }),
         Rc::new(move |ui, p, v| set_date(ui, event(p), &v)),
     );
-    f.row.set_tooltip_text(Some(
-        "For example: 14 July 1968, July 1968, about 1920, before 1953",
-    ));
+    f.row.set_tooltip_text(Some(DATE_HINT));
     f
 }
 
@@ -310,7 +238,7 @@ pub struct Sidebar {
     choose_photo: gtk::Button,
     remove_photo: gtk::Button,
     /// (button, needs a free parent slot, needs a parent)
-    add_buttons: Vec<(gtk::Button, bool, bool)>,
+    add_buttons: Vec<(gtk::Button, Relative)>,
     fields: Vec<Rc<Field>>,
     gender: adw::ComboRow,
     gender_description: Rc<Field>,
@@ -387,60 +315,19 @@ impl Sidebar {
             .max_children_per_line(4)
             .selection_mode(gtk::SelectionMode::None)
             .build();
-        let buttons: [(&str, Relative, Option<Gender>, bool, bool); 8] = [
-            (
-                "Mother",
-                Relative::Parent,
-                Some(Gender::Female),
-                true,
-                false,
-            ),
-            ("Father", Relative::Parent, Some(Gender::Male), true, false),
-            (
-                "Partner",
-                Relative::Partner { current: true },
-                None,
-                false,
-                false,
-            ),
-            (
-                "Ex-partner",
-                Relative::Partner { current: false },
-                None,
-                false,
-                false,
-            ),
-            (
-                "Daughter",
-                Relative::Child { with: None },
-                Some(Gender::Female),
-                false,
-                false,
-            ),
-            (
-                "Son",
-                Relative::Child { with: None },
-                Some(Gender::Male),
-                false,
-                false,
-            ),
-            (
-                "Sister",
-                Relative::Sibling,
-                Some(Gender::Female),
-                false,
-                true,
-            ),
-            (
-                "Brother",
-                Relative::Sibling,
-                Some(Gender::Male),
-                false,
-                true,
-            ),
+        let child = Relative::Child { with: None };
+        let buttons: [(&str, Relative, Option<Gender>); 8] = [
+            ("Mother", Relative::Parent, Some(Gender::Female)),
+            ("Father", Relative::Parent, Some(Gender::Male)),
+            ("Partner", Relative::Partner { current: true }, None),
+            ("Ex-partner", Relative::Partner { current: false }, None),
+            ("Daughter", child, Some(Gender::Female)),
+            ("Son", child, Some(Gender::Male)),
+            ("Sister", Relative::Sibling, Some(Gender::Female)),
+            ("Brother", Relative::Sibling, Some(Gender::Male)),
         ];
         let mut add_buttons = Vec::new();
-        for (label, relative, gender, needs_slot, needs_parent) in buttons {
+        for (label, relative, gender) in buttons {
             let b = gtk::Button::builder()
                 .child(&gtk::Label::new(Some(label)))
                 .tooltip_text(format!("Add {}", label.to_lowercase()))
@@ -452,7 +339,7 @@ impl Sidebar {
                 }
             });
             grid.append(&b);
-            add_buttons.push((b, needs_slot, needs_parent));
+            add_buttons.push((b, relative));
         }
         // People already in the tree (a second marriage between cousins, a parent added twice).
         for (label, tip, needs_slot) in [
@@ -482,7 +369,12 @@ impl Sidebar {
                 }
             });
             grid.append(&b);
-            add_buttons.push((b, needs_slot, false));
+            let relative = if needs_slot {
+                Relative::Parent
+            } else {
+                Relative::Partner { current: true }
+            };
+            add_buttons.push((b, relative));
         }
         let add_label = gtk::Label::builder().label("Add").xalign(0.0).build();
         add_label.add_css_class("heading");
@@ -519,11 +411,12 @@ impl Sidebar {
 
         // Life.
         let life = group("Life");
-        let gender = combo("Gender", &["Unknown", "Female", "Male", "Other"], 0);
+        let gender_names: Vec<&str> = GENDERS.iter().map(|(n, _)| *n).collect();
+        let gender = combo("Gender", &gender_names, 0);
         let (w, p) = (Rc::downgrade(ui), person.clone());
         gender.connect_selected_notify(move |c| {
             if let (Some(ui), Some(id)) = (w.upgrade(), p.get()) {
-                let g = GENDERS[c.selected() as usize];
+                let g = GENDERS[c.selected() as usize].1;
                 ui.update_person(id, true, move |p| p.gender = g);
             }
         });
@@ -819,13 +712,8 @@ impl Sidebar {
         });
         self.remove_photo.set_visible(texture.is_some());
 
-        let parents = tree
-            .parent_sets_of(id)
-            .iter()
-            .find(|(_, s)| s.rank == 1)
-            .map_or(0, |(_, s)| s.parents.len());
-        for (b, needs_slot, needs_parent) in &self.add_buttons {
-            b.set_sensitive((!needs_slot || parents < 2) && (!needs_parent || parents > 0));
+        for (b, relative) in &self.add_buttons {
+            b.set_sensitive(edit::can_add(tree, id, *relative));
         }
 
         for f in &self.fields {
@@ -834,7 +722,7 @@ impl Sidebar {
         self.gender.set_selected(
             GENDERS
                 .iter()
-                .position(|g| *g == person.gender)
+                .position(|(_, g)| *g == person.gender)
                 .unwrap_or(0) as u32,
         );
         self.gender_description.show(id, person);
@@ -983,27 +871,13 @@ impl Sidebar {
         let sets = tree.parent_sets_of(id);
         let several = sets.len() > 1;
         for (_, s) in sets {
-            let g = group(match (s.rank, several) {
-                (1, false) => "Parents",
-                (1, true) => "First Parents",
-                (2, _) => "Second Parents",
-                _ => "Third Parents",
-            });
+            let g = group(describe::parents_heading(s.rank, several));
             let kind = s.kind();
             for parent in &s.parents {
                 let Some(pp) = tree.person(*parent) else {
                     continue;
                 };
-                let role = match (kind, pp.gender) {
-                    (ParentKind::Owner, _) => "Owner",
-                    (ParentKind::Godparent, Some(Gender::Female)) => "Godmother",
-                    (ParentKind::Godparent, Some(Gender::Male)) => "Godfather",
-                    (ParentKind::Godparent, _) => "Godparent",
-                    (ParentKind::Guardian, _) => "Guardian",
-                    (_, Some(Gender::Female)) => "Mother",
-                    (_, Some(Gender::Male)) => "Father",
-                    _ => "Parent",
-                };
+                let role = describe::parent_role(kind, pp.gender);
                 let row = adw::ActionRow::builder()
                     .title(pp.display_name())
                     .use_markup(false)
@@ -1155,38 +1029,27 @@ impl Sidebar {
 
 /// "Birth order: 2nd of 4", with buttons to move earlier or later among undated siblings.
 fn birth_order_row(ui: &Rc<Ui>, tree: &Tree, id: Id, g: &adw::PreferencesGroup) {
-    let order = tree.siblings_in_order(id);
-    if order.len() < 2 {
+    let Some(order) = describe::birth_order(tree, id) else {
         return;
-    }
-    let at = order.iter().position(|p| *p == id).unwrap_or(0);
-    let dated = |p: Id| {
-        tree.person(p)
-            .and_then(|p| p.birth.date)
-            .and_then(|d| d.sort_key())
-            .is_some()
-    };
-    let ordinal = match at + 1 {
-        n @ (11..=13) => format!("{n}th"),
-        n if n % 10 == 1 => format!("{n}st"),
-        n if n % 10 == 2 => format!("{n}nd"),
-        n if n % 10 == 3 => format!("{n}rd"),
-        n => format!("{n}th"),
     };
     let row = adw::ActionRow::builder()
         .title("Birth order")
-        .subtitle(format!("{ordinal} of {}", order.len()))
+        .subtitle(order.text.as_str())
         .build();
-    for (icon, tip, earlier, neighbour) in [
-        ("go-up-symbolic", "Born earlier", true, at.checked_sub(1)),
+    for (icon, tip, earlier, movable) in [
+        (
+            "go-up-symbolic",
+            "Born earlier",
+            true,
+            order.can_move_earlier,
+        ),
         (
             "go-down-symbolic",
             "Born later",
             false,
-            Some(at + 1).filter(|i| *i < order.len()),
+            order.can_move_later,
         ),
     ] {
-        let movable = neighbour.is_some_and(|n| !dated(order[n])) && !dated(id);
         let b = gtk::Button::builder()
             .icon_name(icon)
             .tooltip_text(if movable {
@@ -1210,16 +1073,8 @@ fn birth_order_row(ui: &Rc<Ui>, tree: &Tree, id: Id, g: &adw::PreferencesGroup) 
 }
 
 fn choose_existing_partner(ui: &Rc<Ui>, id: Id) {
-    let exclude: Vec<Id> = ui
-        .with_tree(|t| {
-            std::iter::once(id)
-                .chain(
-                    t.partnerships_of(id)
-                        .into_iter()
-                        .filter_map(|(_, p)| p.other(id)),
-                )
-                .collect()
-        })
+    let exclude = ui
+        .with_tree(|t| edit::not_partner_choices(t, id))
         .unwrap_or_default();
     crate::dialogs::pick_person(ui, "Choose a Partner", exclude, move |ui, other| {
         ui.edit(true, |e| e.link_partners(id, other, true));
@@ -1227,22 +1082,10 @@ fn choose_existing_partner(ui: &Rc<Ui>, id: Id) {
 }
 
 fn choose_existing_parent(ui: &Rc<Ui>, id: Id) {
-    let primary = ui
-        .with_tree(|t| {
-            t.parent_sets_of(id)
-                .into_iter()
-                .find(|(_, s)| s.rank == 1)
-                .map(|(_, s)| (s.parents.clone(), s.kind(), s.kind_description.clone()))
-        })
-        .flatten();
-    let mut exclude = vec![id];
-    exclude.extend(primary.iter().flat_map(|(p, _, _)| p.clone()));
+    let exclude = ui
+        .with_tree(|t| edit::not_parent_choices(t, id))
+        .unwrap_or_default();
     crate::dialogs::pick_person(ui, "Choose a Parent", exclude, move |ui, parent| {
-        let (mut parents, kind, description) =
-            primary
-                .clone()
-                .unwrap_or((Vec::new(), ParentKind::Biological, String::new()));
-        parents.push(parent);
-        ui.edit(true, |e| e.set_parents(id, 1, parents, kind, description));
+        ui.edit(true, |e| e.add_existing_parent(id, parent));
     });
 }

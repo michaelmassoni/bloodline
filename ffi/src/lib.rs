@@ -4,10 +4,17 @@
 //! flat records back (a laid-out tree, box by box), so every rule stays in the core and Kotlin
 //! only draws.
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use bloodline_core::layout::{self, Fill, LineKind, Role};
-use bloodline_core::{Editor, Id, file};
+use bloodline_core::{Editor, Id, Tree, file, sync};
+
+mod person;
+mod save;
+
+pub use person::*;
+pub use save::*;
 
 uniffi::setup_scaffolding!();
 
@@ -18,6 +25,9 @@ pub enum BloodlineError {
     File { reason: String },
     #[error("no person with id {id}")]
     NoSuchPerson { id: String },
+    /// An edit was refused; the message is worded for the user.
+    #[error("{reason}")]
+    Edit { reason: String },
 }
 
 /// How much of the tree to show and how boxes look. Per device, not stored in the file.
@@ -137,31 +147,78 @@ pub fn grey_out(rgb: u32) -> u32 {
 /// An open tree.
 #[derive(uniffi::Object)]
 pub struct Session {
-    editor: Mutex<Editor>,
+    state: Mutex<State>,
     issues: Vec<String>,
+}
+
+/// Everything a session changes, behind one lock so the tree and what is known about its file
+/// never disagree.
+pub(crate) struct State {
+    pub(crate) editor: Editor,
+    /// The app's private folder for merge bases and backups (`sync`), if it has one.
+    pub(crate) root: Option<PathBuf>,
+    /// The fingerprint of the file's bytes as this session last read or wrote them.
+    pub(crate) fingerprint: Option<String>,
+    /// The tree as it was in the file then: the base for merging changes made elsewhere.
+    pub(crate) base: Option<Tree>,
+    /// Changes from another device waiting for the user to settle conflicts.
+    pub(crate) pending: Option<save::Pending>,
 }
 
 #[uniffi::export]
 impl Session {
-    /// Opens a `.bloodline` file from its bytes (Android reads them through SAF).
+    /// Opens a `.bloodline` file from its bytes (Android reads them through SAF). `data_dir` is
+    /// the app's private folder, where merge bases and backups are kept.
     #[uniffi::constructor]
-    pub fn open(bytes: Vec<u8>) -> Result<Arc<Self>, BloodlineError> {
+    pub fn open(bytes: Vec<u8>, data_dir: Option<String>) -> Result<Arc<Self>, BloodlineError> {
         let opened = file::from_bytes(&bytes).map_err(|e| BloodlineError::File {
             reason: e.to_string(),
         })?;
+        let root = data_dir.map(PathBuf::from);
+        if let Some(root) = &root {
+            // Best effort: without a base, a later merge falls back to the newer change winning.
+            let _ = sync::store_base(root, &opened.document.tree);
+        }
         Ok(Arc::new(Self {
             issues: opened.issues.iter().map(ToString::to_string).collect(),
-            editor: Mutex::new(Editor::new(opened.document, opened.read_only)),
+            state: Mutex::new(State {
+                base: Some(opened.document.tree.clone()),
+                fingerprint: Some(sync::fingerprint(&bytes)),
+                editor: Editor::new(opened.document, opened.read_only),
+                root,
+                pending: None,
+            }),
         }))
     }
 
+    /// A new tree with one person in it, who is "me" and where the tree starts. Save it to a
+    /// new file with [`Session::prepare_save`] (passing no current bytes).
+    #[uniffi::constructor]
+    pub fn create(name: String, data_dir: Option<String>) -> Arc<Self> {
+        let (editor, _) = Editor::new_tree(
+            name.trim(),
+            bloodline_core::edit::IdSource::Random,
+            bloodline_core::edit::Clock::System,
+        );
+        Arc::new(Self {
+            issues: Vec::new(),
+            state: Mutex::new(State {
+                editor,
+                root: data_dir.map(PathBuf::from),
+                fingerprint: None,
+                base: None,
+                pending: None,
+            }),
+        })
+    }
+
     pub fn tree_name(&self) -> String {
-        self.editor().tree().name.clone()
+        self.state().editor.tree().name.clone()
     }
 
     /// True when the file is from a newer Bloodline: show it, don't save it.
     pub fn is_read_only(&self) -> bool {
-        self.editor().is_read_only()
+        self.state().editor.is_read_only()
     }
 
     /// Problems found in the file, for the user to fix.
@@ -171,19 +228,29 @@ impl Session {
 
     /// Who the tree opens on and "Back to start" returns to.
     pub fn start_person(&self) -> Option<String> {
-        self.editor().tree().start_person().map(|id| id.to_string())
+        self.state()
+            .editor
+            .tree()
+            .start_person()
+            .map(|id| id.to_string())
+    }
+
+    /// Whether `person` is (still) in the tree.
+    pub fn has_person(&self, person: String) -> bool {
+        parse_id(&person).is_some_and(|id| self.state().editor.tree().person(id).is_some())
     }
 
     /// The tree's own generation settings, with photos shown when anyone has one.
     pub fn default_options(&self) -> LayoutOptions {
-        let e = self.editor();
-        let g = e.tree().settings.generations;
+        let st = self.state();
+        let tree = st.editor.tree();
+        let g = tree.settings.generations;
         LayoutOptions {
             parents: g.parents,
             children: g.children,
             others: g.others,
             show_labels: false,
-            show_photos: e.tree().has_photos(),
+            show_photos: tree.has_photos(),
         }
     }
 
@@ -193,8 +260,8 @@ impl Session {
         focus: String,
         options: LayoutOptions,
     ) -> Result<TreeLayout, BloodlineError> {
-        let e = self.editor();
-        let tree = e.tree();
+        let st = self.state();
+        let tree = st.editor.tree();
         let focus = parse_id(&focus)
             .filter(|id| tree.person(*id).is_some())
             .ok_or(BloodlineError::NoSuchPerson { id: focus })?;
@@ -210,22 +277,22 @@ impl Session {
 
     /// The bytes of a media file (a profile photo), by media id.
     pub fn media(&self, media: String) -> Option<Vec<u8>> {
-        let e = self.editor();
-        let doc = e.document();
+        let st = self.state();
+        let doc = st.editor.document();
         let m = doc.tree.media.get(&parse_id(&media)?)?;
         doc.media.get(&m.file).cloned()
     }
 }
 
 impl Session {
-    fn editor(&self) -> MutexGuard<'_, Editor> {
+    pub(crate) fn state(&self) -> MutexGuard<'_, State> {
         // A panic while holding the lock can't leave the editor half-changed (edits are
         // transactions), so a poisoned lock is still safe to use.
-        self.editor.lock().unwrap_or_else(|e| e.into_inner())
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
-fn parse_id(s: &str) -> Option<Id> {
+pub(crate) fn parse_id(s: &str) -> Option<Id> {
     s.parse().ok()
 }
 
@@ -320,7 +387,7 @@ mod tests {
     #[test]
     fn opens_a_file_and_lays_it_out() {
         let (bytes, me, mum) = family();
-        let s = Session::open(bytes).unwrap();
+        let s = Session::open(bytes, None).unwrap();
         assert_eq!(s.tree_name(), "Fixture");
         assert!(!s.is_read_only());
         assert!(s.issues().is_empty());
@@ -359,7 +426,7 @@ mod tests {
     #[test]
     fn layout_matches_the_core() {
         let (bytes, me, _) = family();
-        let s = Session::open(bytes.clone()).unwrap();
+        let s = Session::open(bytes.clone(), None).unwrap();
         let ours = s.layout(me.to_string(), s.default_options()).unwrap();
         let doc = file::from_bytes(&bytes).unwrap().document;
         let core = layout::layout(&doc.tree, me, &layout::LayoutOptions::default());
@@ -369,11 +436,11 @@ mod tests {
     #[test]
     fn refuses_garbage_and_unknown_people() {
         assert!(matches!(
-            Session::open(b"not a zip".to_vec()),
+            Session::open(b"not a zip".to_vec(), None),
             Err(BloodlineError::File { .. })
         ));
         let (bytes, _, _) = family();
-        let s = Session::open(bytes).unwrap();
+        let s = Session::open(bytes, None).unwrap();
         let opts = s.default_options();
         assert!(matches!(
             s.layout("nonsense".into(), opts),

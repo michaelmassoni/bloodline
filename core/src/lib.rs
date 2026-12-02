@@ -6,6 +6,7 @@
 
 pub mod calendar;
 pub mod date;
+pub mod describe;
 pub mod edit;
 pub mod file;
 pub mod gedcom;
