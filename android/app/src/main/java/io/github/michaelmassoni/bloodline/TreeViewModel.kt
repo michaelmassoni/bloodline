@@ -47,7 +47,7 @@ data class TreeState(
     val issues: List<String> = emptyList(),
     val focus: String? = null,
     val layout: TreeLayout? = null,
-    /** The focused person, for the card under the tree. */
+    /** The focused person, for the sheet under the tree. */
     val focused: PersonDetails? = null,
     val photos: Map<String, ImageBitmap> = emptyMap(),
     val history: History? = null,
@@ -61,11 +61,14 @@ data class TreeState(
     val editable get() = layout != null && !readOnly && canWrite
 }
 
-/** Which screen is showing. The tree is always underneath. */
+/** Which screen is showing. The tree is always underneath, with the focused person in a sheet. */
 sealed interface Page {
     data object Tree : Page
 
-    /** A person's details. `fresh` when just added: the first field gets the keyboard. */
+    /**
+     * The sheet pulled up to show a person's details; the tree is centred on them. `fresh` when
+     * just added: the first field gets the keyboard.
+     */
     data class Person(val id: String, val fresh: Boolean = false) : Page
 
     /** Choosing someone: to show (search), or to make an existing partner or parent of [person]. */
@@ -98,10 +101,6 @@ class TreeViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _pages = MutableStateFlow<List<Page>>(listOf(Page.Tree))
     val pages: StateFlow<List<Page>> = _pages.asStateFlow()
-
-    /** The details of the person on the person page. */
-    private val _person = MutableStateFlow<PersonDetails?>(null)
-    val person: StateFlow<PersonDetails?> = _person.asStateFlow()
 
     // ---- Files ----------------------------------------------------------------------------
 
@@ -319,8 +318,11 @@ class TreeViewModel(app: Application) : AndroidViewModel(app) {
 
     fun back() {
         _pages.update { if (it.size > 1) it.dropLast(1) else it }
-        if (_pages.value.last() is Page.Tree) _person.value = null
-        viewModelScope.launch { withContext(core) { refresh() } }
+    }
+
+    /** The details sheet was swiped down: back to the tree, keeping any picker on top. */
+    fun collapse() {
+        _pages.update { stack -> stack.filter { it !is Page.Person } }
     }
 
     /** People to choose from on a [Page.Pick]. */
@@ -428,10 +430,7 @@ class TreeViewModel(app: Application) : AndroidViewModel(app) {
         val result = runCatching {
             val layout = s.layout(focus, opts)
             val focused = s.details(focus)
-            val page = _pages.value.lastOrNull { it is Page.Person } as Page.Person?
-            val person = page?.let { s.details(it.id) }
-            val photos = loadPhotos(s, layout, listOfNotNull(focused.photo, person?.photo), _state.value.photos)
-            _person.value = person
+            val photos = loadPhotos(s, layout, listOfNotNull(focused.photo), _state.value.photos)
             _state.update {
                 it.copy(
                     loading = false,

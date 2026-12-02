@@ -10,69 +10,85 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
-import androidx.compose.foundation.clickable
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.BottomSheetScaffold
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LoadingIndicator
+import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MotionScheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextField
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
+import androidx.compose.material3.rememberBottomSheetScaffoldState
+import androidx.compose.material3.rememberStandardBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.michaelmassoni.bloodline.core.Choices
 import io.github.michaelmassoni.bloodline.core.ConflictInfo
-import io.github.michaelmassoni.bloodline.core.PersonDetails
 import io.github.michaelmassoni.bloodline.core.choices
+import kotlinx.coroutines.flow.filter
 
 class MainActivity : ComponentActivity() {
     private val model: TreeViewModel by viewModels()
@@ -105,6 +121,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun BloodlineTheme(content: @Composable () -> Unit) {
     val dark = isSystemInDarkTheme()
@@ -115,14 +132,14 @@ fun BloodlineTheme(content: @Composable () -> Unit) {
         dark -> darkColorScheme()
         else -> lightColorScheme()
     }
-    MaterialTheme(colorScheme = colours, content = content)
+    // Material 3 Expressive: springy motion and its rounder shapes.
+    MaterialExpressiveTheme(colorScheme = colours, motionScheme = MotionScheme.expressive(), content = content)
 }
 
 @Composable
 fun BloodlineScreen(model: TreeViewModel) {
     val state by model.state.collectAsStateWithLifecycle()
     val pages by model.pages.collectAsStateWithLifecycle()
-    val person by model.person.collectAsStateWithLifecycle()
     val choices = remember { choices() }
     val snackbar = remember { SnackbarHostState() }
 
@@ -134,25 +151,35 @@ fun BloodlineScreen(model: TreeViewModel) {
     }
     BackHandler(enabled = pages.size > 1) { model.back() }
 
-    when (val page = pages.last()) {
-        is Page.Person -> {
-            val d = person
-            if (d != null && d.id == page.id) {
-                PersonScreen(model, d, page.fresh, state, choices, snackbar)
-            } else {
-                TreeScreen(model, state, snackbar)
-            }
+    // The picker slides over the tree, which stays where it was underneath.
+    val pick = pages.lastOrNull() as? Page.Pick
+    var shownPick by remember { mutableStateOf(pick) }
+    if (pick != null) shownPick = pick
+    Box(Modifier.fillMaxSize()) {
+        TreeScreen(model, state, pages, choices, snackbar)
+        AnimatedVisibility(
+            visible = pick != null,
+            enter = slideInVertically(MaterialTheme.motionScheme.defaultSpatialSpec()) { it / 6 } +
+                fadeIn(MaterialTheme.motionScheme.defaultEffectsSpec()),
+            exit = slideOutVertically(MaterialTheme.motionScheme.fastSpatialSpec()) { it / 6 } +
+                fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()),
+        ) {
+            shownPick?.let { PickerScreen(model, it) }
         }
-        is Page.Pick -> PickerScreen(model, page)
-        Page.Tree -> TreeScreen(model, state, snackbar)
     }
 
     state.conflicts?.let { ConflictDialog(it, model) }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun TreeScreen(model: TreeViewModel, state: TreeState, snackbar: SnackbarHostState) {
+private fun TreeScreen(
+    model: TreeViewModel,
+    state: TreeState,
+    pages: List<Page>,
+    choices: Choices,
+    snackbar: SnackbarHostState,
+) {
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let { model.open(it) }
     }
@@ -164,6 +191,41 @@ private fun TreeScreen(model: TreeViewModel, state: TreeState, snackbar: Snackba
         ActivityResultContracts.CreateDocument("application/vnd.bloodline+zip"),
     ) { uri -> uri?.let { model.create(pendingName, it) } }
     var menu by remember { mutableStateOf(false) }
+
+    // The sheet is pulled up exactly when a person page is open, whichever moved first: the
+    // model (a tap, a new relative) or the user's finger (a swipe).
+    val page = pages.lastOrNull { it is Page.Person } as Page.Person?
+    val expanded = page != null
+    val sheetState = rememberStandardBottomSheetState(
+        initialValue = if (expanded) SheetValue.Expanded else SheetValue.PartiallyExpanded,
+        skipHiddenState = true,
+    )
+    val focusManager = LocalFocusManager.current
+    LaunchedEffect(expanded) {
+        if (expanded) {
+            sheetState.expand()
+        } else {
+            focusManager.clearFocus() // saves the field being typed in and hides the keyboard
+            sheetState.partialExpand()
+        }
+    }
+    val wanted by rememberUpdatedState(expanded)
+    val focused by rememberUpdatedState(state.focus)
+    LaunchedEffect(sheetState) {
+        snapshotFlow { sheetState.currentValue to sheetState.isAnimationRunning }
+            .filter { (_, moving) -> !moving }
+            .collect { (value, _) ->
+                when {
+                    value == SheetValue.Expanded && !wanted -> focused?.let { model.show(it) }
+                    value == SheetValue.PartiallyExpanded && wanted -> model.collapse()
+                }
+            }
+    }
+    val fadeInSpec = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
+    val fadeOutSpec = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
+    var headerHeight by remember { mutableStateOf(96.dp) }
+    val navigationBar = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val person = state.focused.takeIf { state.layout != null }
 
     Scaffold(
         topBar = {
@@ -184,7 +246,11 @@ private fun TreeScreen(model: TreeViewModel, state: TreeState, snackbar: Snackba
                     IconButton(onClick = { menu = true }) {
                         Icon(Icons.Filled.MoreVert, contentDescription = "More")
                     }
-                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    DropdownMenu(
+                        expanded = menu,
+                        onDismissRequest = { menu = false },
+                        shape = MaterialTheme.shapes.large,
+                    ) {
                         DropdownMenuItem(text = { Text("Open…") }, onClick = { menu = false; openFile() })
                         DropdownMenuItem(text = { Text("New family tree…") }, onClick = { menu = false; newName = "" })
                     }
@@ -193,26 +259,57 @@ private fun TreeScreen(model: TreeViewModel, state: TreeState, snackbar: Snackba
         },
         snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
-        Box(Modifier.fillMaxSize().padding(padding)) {
-            val layout = state.layout
-            val focus = state.focus
-            when {
-                layout != null && focus != null -> {
-                    TreeCanvas(
-                        layout = layout,
-                        focus = focus,
-                        photos = state.photos,
-                        // Tap someone to centre the tree on them; tap them again for details.
-                        onSelect = { p -> if (p == focus) model.show(p) else model.focus(p) },
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                    Notices(state, model, Modifier.align(Alignment.TopCenter))
-                    state.focused?.let {
-                        FocusCard(it, state, model, Modifier.align(Alignment.BottomCenter))
+        // The sheet runs to the bottom of the screen, behind the navigation bar.
+        BottomSheetScaffold(
+            modifier = Modifier.padding(top = padding.calculateTopPadding()),
+            scaffoldState = rememberBottomSheetScaffoldState(sheetState),
+            sheetPeekHeight = if (person != null) headerHeight + navigationBar else 0.dp,
+            sheetSwipeEnabled = person != null,
+            sheetDragHandle = null,
+            sheetContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            sheetShadowElevation = 6.dp,
+            sheetContent = {
+                if (person != null) {
+                    // A different person fades in; the same person's edits just update.
+                    AnimatedContent(
+                        targetState = person,
+                        contentKey = { it.id },
+                        transitionSpec = {
+                            fadeIn(fadeInSpec) togetherWith fadeOut(fadeOutSpec)
+                        },
+                        label = "person",
+                    ) { d ->
+                        PersonSheet(
+                            model = model,
+                            d = d,
+                            state = state,
+                            choices = choices,
+                            expanded = expanded,
+                            fresh = page?.fresh == true && page.id == d.id,
+                            onHeaderHeight = { headerHeight = it },
+                        )
                     }
                 }
-                state.loading -> CircularProgressIndicator(Modifier.align(Alignment.Center))
-                else -> Welcome(openFile, { newName = "" }, Modifier.align(Alignment.Center))
+            },
+        ) {
+            Box(Modifier.fillMaxSize()) {
+                val layout = state.layout
+                val focus = state.focus
+                when {
+                    layout != null && focus != null -> {
+                        TreeCanvas(
+                            layout = layout,
+                            focus = focus,
+                            photos = state.photos,
+                            // Tap someone to centre the tree on them; tap them again for details.
+                            onSelect = { p -> if (p == focus) model.show(p) else model.focus(p) },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                        Notices(state, model, Modifier.align(Alignment.TopCenter))
+                    }
+                    state.loading -> LoadingIndicator(Modifier.align(Alignment.Center))
+                    else -> Welcome(openFile, { newName = "" }, Modifier.align(Alignment.Center))
+                }
             }
         }
     }
@@ -228,64 +325,6 @@ private fun TreeScreen(model: TreeViewModel, state: TreeState, snackbar: Snackba
                 creator.launch("$pendingName.bloodline")
             },
         )
-    }
-}
-
-/** The focused person under the tree: who they are, their details, and adding relatives. */
-@Composable
-private fun FocusCard(d: PersonDetails, state: TreeState, model: TreeViewModel, modifier: Modifier) {
-    var adding by remember { mutableStateOf(false) }
-    ElevatedCard(
-        modifier
-            .fillMaxWidth()
-            .navigationBarsPadding()
-            .padding(12.dp)
-            .clickable { model.show(d.id) },
-    ) {
-        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Avatar(d.initials, state.photos[d.photo], 48.dp)
-            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                Text(d.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (d.subtitle.isNotEmpty()) {
-                    Text(
-                        d.subtitle,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-            if (state.editable) {
-                Box {
-                    FilledTonalButton(onClick = { adding = true }) {
-                        Icon(Icons.Filled.Add, contentDescription = null)
-                        Text("Add", Modifier.padding(start = 4.dp))
-                    }
-                    DropdownMenu(expanded = adding, onDismissRequest = { adding = false }) {
-                        for ((relative, label) in RelativeLabels) {
-                            DropdownMenuItem(
-                                text = { Text(label) },
-                                enabled = relative in d.canAdd,
-                                onClick = {
-                                    adding = false
-                                    model.addRelative(d.id, relative)
-                                },
-                            )
-                        }
-                        DropdownMenuItem(
-                            text = { Text("Existing partner…") },
-                            onClick = { adding = false; model.pick(PickKind.Partner, d.id) },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Existing parent…") },
-                            enabled = d.canAddExistingParent,
-                            onClick = { adding = false; model.pick(PickKind.Parent, d.id) },
-                        )
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -368,12 +407,14 @@ private fun NewTreeDialog(name: String, onName: (String) -> Unit, onDismiss: () 
         text = {
             Column {
                 Text("Next, choose where to keep it. A folder your sync app manages keeps it on all your devices.")
-                OutlinedTextField(
+                TextField(
                     value = name,
                     onValueChange = onName,
                     label = { Text("Name") },
                     placeholder = { Text("Family") },
                     singleLine = true,
+                    shape = MaterialTheme.shapes.large,
+                    colors = fieldColours(),
                     modifier = Modifier.padding(top = 12.dp),
                 )
             }
